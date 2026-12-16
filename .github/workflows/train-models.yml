@@ -1,0 +1,97 @@
+name: Train Models
+
+on:
+  workflow_dispatch:
+    inputs:
+      seasons:
+        description: 'Temporadas separadas por espacio'
+        required: true
+        default: '2020 2021 2022 2023 2024'
+      include_pbp:
+        description: 'Descargar play-by-play (pesado)'
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    # Reentrenamiento semanal (lunes 06:00 UTC)
+    - cron: '0 6 * * 1'
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r training/requirements.txt
+
+      - name: Download nflverse data
+        run: |
+          SEASONS="${{ github.event.inputs.seasons || '2020 2021 2022 2023 2024' }}"
+          python -m training.preprocessing.download_nflverse --seasons $SEASONS ${{ github.event.inputs.include_pbp == 'true' && '--include-pbp' || '' }}
+
+      - name: Build dataset
+        run: |
+          SEASONS="${{ github.event.inputs.seasons || '2020 2021 2022 2023 2024' }}"
+          python -m training.preprocessing.build_dataset --seasons $SEASONS
+
+      - name: Walk-forward backtest
+        run: python -m training.backtesting.walk_forward
+
+      - name: Train team score models
+        run: python -m training.models.train_team_scores
+
+      - name: Train margin/total models
+        run: python -m training.models.train_margin_total
+
+      - name: Train player prop models
+        run: python -m training.models.train_player_props
+
+      - name: Fit ensemble weights
+        run: python -m training.models.ensemble
+
+      - name: Export ONNX + manifest
+        run: python -m training.export.export_onnx
+
+      - name: Show manifest summary
+        run: |
+          if [ -f public/models/manifest.json ]; then
+            echo "=== Manifest reliability ==="
+            python -c "import json; m=json.load(open('public/models/manifest.json')); print(json.dumps(m.get('reliability', {}), indent=2))"
+          fi
+
+      - name: Commit trained artifacts (solo manifest + onnx)
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add public/models/manifest.json public/models/*.onnx || true
+          if git diff --cached --quiet; then
+            echo "Sin cambios en modelos."
+          else
+            git commit -m "chore: reentrenar modelos $(date -u +%Y%m%d)"
+            git push
+          fi
+
+      - name: Upload manifest as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: model-manifest
+          path: |
+            public/models/manifest.json
+            public/models/*.onnx
+          retention-days: 90
