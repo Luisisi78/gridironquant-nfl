@@ -36,6 +36,13 @@ export interface FactorContribution {
   target: 'margin' | 'total';
 }
 
+export interface YardMatchupSide {
+  offPassYpg: number; defPassAllowedYpg: number; expectedPassYds: number;
+  offRushYpg: number; defRushAllowedYpg: number; expectedRushYds: number;
+  expectedTotalYds: number;
+}
+export interface YardMatchup { home: YardMatchupSide; away: YardMatchupSide }
+
 export interface PredictionReport {
   match: MatchInfo;
   teamModels: ModelPrediction[];
@@ -50,4 +57,8 @@ export interface PredictionReport {
   seed: number;
   /** Avisos de fallback/datos faltantes, visibles para el usuario. */
   notes?: string[];
+  /** Matchup ofensiva vs defensiva rival (yardas/partido, ESPN). Solo
+   *  informativo: el backtest 2022-2024 no mostró mejora al meterlo al
+   *  motor. undefined si ESPN no dio los campos. */
+  yardMatchup?: YardMatchup;
 }

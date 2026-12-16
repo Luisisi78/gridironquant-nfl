@@ -34,6 +34,12 @@ export interface TeamStats {
   pointsAgainst: number;
   passYards: number;
   rushYards: number;
+  /** Yardas por partido (ESPN netPassingYardsPerGame / rushingYardsPerGame
+   *  y opp_* de results.opponent). undefined = ESPN no lo dio. */
+  passYardsPerGame?: number;
+  rushYardsPerGame?: number;
+  passYardsAllowedPerGame?: number;
+  rushYardsAllowedPerGame?: number;
   yardsPerPlay: number;
   epaPerPlay: number;
   passEpa: number;

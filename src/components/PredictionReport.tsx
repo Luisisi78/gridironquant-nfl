@@ -117,6 +117,39 @@ export default function PredictionReport({ report }: Props) {
         </div>
       </div>
 
+      {/* Matchup de yardas (informativo; no mueve la predicción) */}
+      {report.yardMatchup && (
+        <div className="card">
+          <h3 className="text-sm font-semibold text-slate-200 mb-3">
+            Matchup de yardas (ofensiva vs defensiva rival)
+          </h3>
+          <div className="space-y-1 text-xs font-mono">
+            <div className="flex justify-between text-slate-500">
+              <span></span><span>pase · tierra · total esperado</span>
+            </div>
+            {([['away', awayAbbr], ['home', homeAbbr]] as const).map(([k, abbr]) => {
+              const m = report.yardMatchup![k];
+              return (
+                <div key={k} className="flex justify-between">
+                  <span className="text-slate-400">{abbr}</span>
+                  <span className="text-slate-200">
+                    {m.offPassYpg.toFixed(0)} vs {m.defPassAllowedYpg.toFixed(0)} → {m.expectedPassYds.toFixed(0)}
+                    {' · '}
+                    {m.offRushYpg.toFixed(0)} vs {m.defRushAllowedYpg.toFixed(0)} → {m.expectedRushYds.toFixed(0)}
+                    {' · '}
+                    <span className="text-accent">{m.expectedTotalYds.toFixed(0)}</span>
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          <div className="mt-2 text-xs text-slate-500">
+            Yardas por partido de temporada (ESPN). Informativo: no entra al
+            motor porque el backtest no mostró mejora.
+          </div>
+        </div>
+      )}
+
       {report.notes && report.notes.length > 0 && (
         <div className="text-xs text-amber-400/90 space-y-1">
           {report.notes.map((n, i) => <div key={i}>⚠ {n}</div>)}

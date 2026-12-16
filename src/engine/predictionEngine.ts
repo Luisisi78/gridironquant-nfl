@@ -14,6 +14,7 @@ import { makeMeta, isStale } from '../services/dataQuality';
 import { processHistoricalElo, eloToMargin, ratingsForSeason, seasonOfDate, DEFAULT_ELO_CONFIG } from './elo';
 import { fitRidge, ridgePredictTotal, inferProbableQb } from './ridgeTotal';
 import { netEfficiencyPoints } from './efficiency';
+import { computeYardMatchup } from './yardsMatchup';
 import { runAllModels, loadManifest, OnnxModelManifest } from './onnxRunner';
 import { combineEnsemble, predictionFromMarginTotal } from './ensemble';
 import { evaluateQbImpact } from './quarterback';
@@ -336,7 +337,13 @@ export async function predictMatch(
     weather: weather.meta,
   };
 
+  const yardMatchup = computeYardMatchup(homeStats, awayStats);
+  if (!yardMatchup) {
+    notes.push('Matchup de yardas no disponible: ESPN no dio yardas ofensivas/defensivas por partido para algún equipo.');
+  }
+
   return {
+    yardMatchup: yardMatchup ?? undefined,
     match, teamModels: onnxRan ? [eloPred, effPred, onnxMargin] : [eloPred, effPred],
     ensemble: finalPred, simulation: sim, factors,
     playerProjections: projections, reliability, dataQuality,
@@ -401,6 +408,10 @@ function statsFromFlat(flat: Record<string, number>, teamId: string, meta: DataM
   const papg = get('opp_totalpointspergame', 'avgpointsagainst', 'pointsallowedpergame', 'papg');
   const passYpg = get('netpassingyardspergame', 'passingyardspergame', 'passypg');
   const rushYpg = get('rushingyardspergame', 'rushypg');
+  // Defensiva: results.opponent aplanado con prefijo opp_ (verificado
+  // 2026-12-16: opp_netpassingyardspergame, opp_rushingyardspergame).
+  const passAllowedYpg = get('opp_netpassingyardspergame', 'opp_passingyardspergame');
+  const rushAllowedYpg = get('opp_rushingyardspergame');
   const thirdRaw = get('thirddownconvpct', 'thirddownefficiency');
   const third = Number.isFinite(thirdRaw) && thirdRaw > 1 ? thirdRaw / 100 : thirdRaw;
   const rzRaw = get('redzonetouchdownpct', 'redzonetd');
@@ -434,6 +445,10 @@ function statsFromFlat(flat: Record<string, number>, teamId: string, meta: DataM
     gamesPlayed: games,
     pointsFor, pointsAgainst,
     passYards, rushYards,
+    passYardsPerGame: Number.isFinite(passYpg) ? passYpg : undefined,
+    rushYardsPerGame: Number.isFinite(rushYpg) ? rushYpg : undefined,
+    passYardsAllowedPerGame: Number.isFinite(passAllowedYpg) ? passAllowedYpg : undefined,
+    rushYardsAllowedPerGame: Number.isFinite(rushAllowedYpg) ? rushAllowedYpg : undefined,
     yardsPerPlay: offenseYpp,
     epaPerPlay: 0, passEpa: 0, rushEpa: 0,
     successRate: 0.45, explosiveRate: 0.12,
