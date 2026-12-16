@@ -1,0 +1,14 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+html, body, #root { height: 100%; }
+body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+
+.scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+.scrollbar-thin::-webkit-scrollbar-thumb { background: #2b3648; border-radius: 3px; }
+
+.card { @apply bg-bg-card rounded-2xl p-4 border border-slate-800; }
+.btn { @apply px-4 py-2 rounded-lg font-medium transition-colors; }
+.btn-primary { @apply btn bg-accent text-slate-900 hover:bg-cyan-300; }
+.btn-ghost { @apply btn bg-bg-hover text-slate-200 hover:bg-slate-700; }

@@ -1,0 +1,12 @@
+pandas==2.2.2
+numpy==1.26.4
+scikit-learn==1.5.1
+xgboost==2.1.0
+lightgbm==4.4.2
+onnx==1.16.1
+onnxruntime==1.18.1
+skl2onnx==1.17.0
+pyarrow==17.0.0
+requests==2.32.3
+tqdm==4.66.4
+scipy==1.14.0
