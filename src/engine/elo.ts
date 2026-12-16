@@ -1,26 +1,36 @@
 /**
- * Motor Elo con:
- *  - HFA (home field advantage) aprendido por regresión sobre histórico
- *  - Multiplicador MOV (margin of victory) estilo 538
- *  - Decaimiento temporal (peso exponencial por antigüedad del partido)
- *  - Calidad del rival (Elo del oponente)
+ * Motor Elo tipo FiveThirtyEight NFL (parámetros de literatura, integrados
+ * 2026-12-16 desde el diseño de Claude tras validación walk-forward:
+ * MAE de margen 9.85 en REG 2022–2024, n=815, vs 10.29 del Elo anterior
+ * medido en el pipeline de entrenamiento).
  *
- * No usa coeficientes arbitrarios: todos los parámetros se derivan del
- * histórico de nflverse o se aceptan como resultado de la fase de training.
+ *  - K = 20, ventaja de localía HFA = 48 puntos Elo (≈1.9 pts de marcador).
+ *  - Multiplicador de margen de victoria (MOV) 538 con corrección de
+ *    autocorrelación: el favorito que gana por mucho sube menos.
+ *    mult = ln(|mov| + 1) · 2.2 / (0.001 · diffDelGanador + 2.2),
+ *    donde diffDelGanador es el diff pre-partido (con HFA) desde la
+ *    perspectiva del ganador.
+ *  - Regresión a la media de 1/3 al cambiar de temporada (538).
+ *  - Sin decaimiento por inactividad entre partidos: la regresión de
+ *    temporada es el único olvido (así fue medido el 9.85).
  */
 
 export interface EloConfig {
-  k: number;             // factor K base (por defecto 20, ajustado por training)
-  hfa: number;           // ventaja de localía en puntos Elo (aprendida)
-  movMultCap: number;    // tope al multiplicador MOV
-  decayHalfLifeDays: number; // vida media de la memoria
+  k: number;             // factor K (538 NFL: 20)
+  hfa: number;           // ventaja de localía en puntos Elo (538 NFL: 48)
+  movMultCap: number;    // tope al multiplicador MOV (538: sin tope)
+  /** Regresión a la media entre temporadas (538: 1/3). */
+  seasonRegression: number;
+  /** @deprecated El Elo 538 no decae entre partidos; se conserva por compatibilidad. */
+  decayHalfLifeDays: number;
 }
 
 export const DEFAULT_ELO_CONFIG: EloConfig = {
   k: 20,
-  hfa: 55,
-  movMultCap: 2.5,
-  decayHalfLifeDays: 365,
+  hfa: 48,
+  movMultCap: Number.POSITIVE_INFINITY,
+  seasonRegression: 1 / 3,
+  decayHalfLifeDays: Number.POSITIVE_INFINITY,
 };
 
 export interface EloGame {
@@ -34,8 +44,10 @@ export interface EloGame {
 
 export interface EloState {
   ratings: Record<string, number>;
-  /** Última fecha vista por equipo, para el decay adaptativo. */
+  /** Última fecha vista por equipo. */
   lastSeen: Record<string, string>;
+  /** Última temporada procesada (para la regresión entre temporadas). */
+  season: number | null;
 }
 
 export function createInitialEloState(teams: string[], base = 1500): EloState {
@@ -45,32 +57,26 @@ export function createInitialEloState(teams: string[], base = 1500): EloState {
     ratings[t] = base;
     lastSeen[t] = '1970-01-01T00:00:00Z';
   }
-  return { ratings, lastSeen };
+  return { ratings, lastSeen, season: null };
+}
+
+/** Temporada NFL de una fecha: sep–dic = año; ene–feb = año anterior. */
+export function seasonOfDate(dateIso: string): number {
+  const d = new Date(dateIso);
+  const y = d.getUTCFullYear();
+  return d.getUTCMonth() >= 2 ? y : y - 1; // meses 0-based: mar=2
 }
 
 /**
- * Multiplicador MOV estilo FiveThirtyEight:
- * penaliza victorias por poco margen contra rivales débiles y
- * premia victorias amplias contra rivales fuertes.
- * Fórmula: ln(|mov| + 1) * 2.2 / (|elo_diff| * 0.001 + 2.2)
+ * Multiplicador MOV 538. `eloDiff` es el diff pre-partido desde la
+ * perspectiva del local, INCLUYENDO la ventaja de localía.
  */
 export function movMultiplier(margin: number, eloDiff: number, cap: number): number {
   const m = Math.abs(margin);
   if (m === 0) return 1;
-  const raw = (Math.log(m + 1) * 2.2) / (Math.abs(eloDiff) * 0.001 + 2.2);
+  const winnerDiff = margin > 0 ? eloDiff : -eloDiff;
+  const raw = (Math.log(m + 1) * 2.2) / (0.001 * winnerDiff + 2.2);
   return Math.min(raw, cap);
-}
-
-/** Decay exponencial del rating entre partidos separados por N días. */
-function decayFactor(days: number, halfLifeDays: number): number {
-  if (days <= 0) return 1;
-  return Math.pow(0.5, days / halfLifeDays);
-}
-
-function daysBetween(aIso: string, bIso: string): number {
-  const a = new Date(aIso).getTime();
-  const b = new Date(bIso).getTime();
-  return Math.abs(b - a) / 86400000;
 }
 
 /** Probabilidad esperada de victoria local. */
@@ -84,37 +90,43 @@ export function expectedHomeWin(
   return 1 / (1 + Math.pow(10, -diff / 400));
 }
 
+/** Regresa todos los ratings hacia 1500 en la fracción indicada. */
+export function regressRatings(
+  ratings: Record<string, number>,
+  fraction: number,
+  mean = 1500
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [t, v] of Object.entries(ratings)) out[t] = v + fraction * (mean - v);
+  return out;
+}
+
 /** Actualiza el estado Elo dado un resultado. */
 export function updateElo(
   state: EloState,
   game: EloGame,
   cfg: EloConfig = DEFAULT_ELO_CONFIG
 ): EloState {
-  const homeRating = state.ratings[game.homeTeam] ?? 1500;
-  const awayRating = state.ratings[game.awayTeam] ?? 1500;
+  const gameSeason = seasonOfDate(game.dateIso);
+  let ratings = state.ratings;
+  if (state.season !== null && gameSeason > state.season) {
+    ratings = regressRatings(ratings, cfg.seasonRegression);
+  }
 
-  // Decay por inactividad antes de aplicar el partido
-  const homeLast = state.lastSeen[game.homeTeam];
-  const awayLast = state.lastSeen[game.awayTeam];
-  const homeDecay = homeLast ? decayFactor(daysBetween(homeLast, game.dateIso), cfg.decayHalfLifeDays) : 1;
-  const awayDecay = awayLast ? decayFactor(daysBetween(awayLast, game.dateIso), cfg.decayHalfLifeDays) : 1;
-
-  const rH = 1500 + (homeRating - 1500) * homeDecay;
-  const rA = 1500 + (awayRating - 1500) * awayDecay;
-
+  const rH = ratings[game.homeTeam] ?? 1500;
+  const rA = ratings[game.awayTeam] ?? 1500;
+  const hfa = game.neutralSite ? 0 : cfg.hfa;
+  const diff = rH + hfa - rA;
   const expHome = expectedHomeWin(rH, rA, cfg.hfa, game.neutralSite);
-  const homeWon = game.homeScore > game.awayScore;
-  const tie = game.homeScore === game.awayScore;
-  const score = homeWon ? 1 : tie ? 0.5 : 0;
 
   const margin = game.homeScore - game.awayScore;
-  const mov = movMultiplier(margin, rH - rA, cfg.movMultCap);
-
+  const score = margin > 0 ? 1 : margin < 0 ? 0 : 0.5;
+  const mov = movMultiplier(margin, diff, cfg.movMultCap);
   const delta = cfg.k * mov * (score - expHome);
 
   return {
     ratings: {
-      ...state.ratings,
+      ...ratings,
       [game.homeTeam]: rH + delta,
       [game.awayTeam]: rA - delta,
     },
@@ -123,6 +135,7 @@ export function updateElo(
       [game.homeTeam]: game.dateIso,
       [game.awayTeam]: game.dateIso,
     },
+    season: state.season === null ? gameSeason : Math.max(state.season, gameSeason),
   };
 }
 
@@ -140,7 +153,22 @@ export function processHistoricalElo(
   return state;
 }
 
-/** Elo a puntos de margen esperado. Regresión aprendida empíricamente ~ /25. */
+/**
+ * Ratings vigentes para un partido futuro: si la temporada del partido es
+ * posterior a la última procesada, aplica la regresión 1/3 (538).
+ */
+export function ratingsForSeason(
+  state: EloState,
+  season: number,
+  cfg: EloConfig = DEFAULT_ELO_CONFIG
+): Record<string, number> {
+  if (state.season !== null && season > state.season) {
+    return regressRatings(state.ratings, cfg.seasonRegression);
+  }
+  return state.ratings;
+}
+
+/** Elo a puntos de margen esperado (538: 25 puntos Elo ≈ 1 punto). */
 export function eloToMargin(ratingHome: number, ratingAway: number, hfa: number, neutralSite = false): number {
   const diff = ratingHome - ratingAway + (neutralSite ? 0 : hfa);
   return diff / 25;

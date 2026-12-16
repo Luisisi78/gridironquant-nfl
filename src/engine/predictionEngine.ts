@@ -11,7 +11,8 @@ import {
 import { fetchWeatherForStadium } from '../services/weatherService';
 import { getStadium } from '../services/stadiums';
 import { makeMeta, isStale } from '../services/dataQuality';
-import { processHistoricalElo, eloToMargin, DEFAULT_ELO_CONFIG } from './elo';
+import { processHistoricalElo, eloToMargin, ratingsForSeason, seasonOfDate, DEFAULT_ELO_CONFIG } from './elo';
+import { fitRidge, ridgePredictTotal, inferProbableQb } from './ridgeTotal';
 import { netEfficiencyPoints } from './efficiency';
 import { runAllModels, loadManifest, OnnxModelManifest } from './onnxRunner';
 import { combineEnsemble, predictionFromMarginTotal } from './ensemble';
@@ -20,8 +21,8 @@ import { evaluateInjuryImpact } from './injuries';
 import { weatherMarginDelta, weatherTotalDelta, ZERO_WEATHER_COEFS } from './weather';
 import { runMonteCarlo } from './monteCarlo';
 import { projectPlayer } from './playerProjection';
-import { applyCalibration, CalibrationModel, UNCALIBRATED } from './calibration';
-import { fetchNflverseGames } from '../services/nflverseService';
+import { applyCalibration, applyTotalCalibration, CalibrationModel, UNCALIBRATED } from './calibration';
+import { fetchNflverseGameRows, NflverseGame } from '../services/nflverseService';
 
 const DEFAULT_SEED = 42;
 const N_SIMS = 60000;
@@ -56,7 +57,7 @@ export async function predictMatch(
     fetchTeamRoster(match.away.id),
     fetchInjuries(),
     stadium ? fetchWeatherForStadium(stadium, match.date) : Promise.resolve(null),
-    fetchNflverseGames(false),
+    fetchNflverseGameRows(false),
     loadManifest(),
   ]);
 
@@ -96,32 +97,36 @@ export async function predictMatch(
     notes.push('Clima no disponible: se asume 15°C y sin viento (estado unknown).');
   }
 
-  // --- Elo por equipo (por abbr, no por id numérico) ---
+  // --- Elo 538 por equipo (por abbr, no por id numérico) ---
+  // ESPN usa LAR/WSH; nflverse usa LA/WAS.
+  const toNflverseAbbr = (abbr: string) =>
+    abbr === 'LAR' ? 'LA' : abbr === 'WSH' ? 'WAS' : abbr;
+  const homeAbbr = toNflverseAbbr(match.home.abbreviation.toUpperCase());
+  const awayAbbr = toNflverseAbbr(match.away.abbreviation.toUpperCase());
+  const matchDay = match.date.slice(0, 10);
   let eloHome = 1500, eloAway = 1500;
+  let historyGames: NflverseGame[] = [];
   if (historicalRes.status === 'fulfilled' && historicalRes.value.length > 0) {
-    const games = historicalRes.value;
-    // fetchNflverseGames devuelve 2 filas por partido (una por equipo):
-    // nos quedamos con la del local para no procesar cada juego dos veces.
+    historyGames = historicalRes.value;
     const state = processHistoricalElo(
-      games
-        .filter((g) => g.team === g.home_team)
+      historyGames
+        .filter((g) => g.homeScore !== null && g.awayScore !== null && g.gameday < matchDay)
         .map((g) => ({
-          dateIso: g.gameday
-            ? `${g.gameday}T00:00:00Z`
-            : `${g.season}-09-${String(Math.min(28, g.week + 1)).padStart(2, '0')}T00:00:00Z`,
-          homeTeam: g.home_team!,
-          awayTeam: g.away_team!,
-          homeScore: g.team_score,
-          awayScore: g.opponent_score,
+          dateIso: `${g.gameday}T00:00:00Z`,
+          homeTeam: g.homeTeam,
+          awayTeam: g.awayTeam,
+          homeScore: g.homeScore!,
+          awayScore: g.awayScore!,
+          neutralSite: g.neutral,
         }))
     );
-    // ESPN usa LAR/WSH; nflverse usa LA/WAS.
-    const toNflverseAbbr = (abbr: string) =>
-      abbr === 'LAR' ? 'LA' : abbr === 'WSH' ? 'WAS' : abbr;
-    eloHome = state.ratings[toNflverseAbbr(match.home.abbreviation.toUpperCase())] ?? 1500;
-    eloAway = state.ratings[toNflverseAbbr(match.away.abbreviation.toUpperCase())] ?? 1500;
-    if (eloHome === 1500 && eloAway === 1500) {
-      notes.push('No hay histórico reciente para estos equipos; Elo en 1500.');
+    const ratings = ratingsForSeason(state, seasonOfDate(match.date));
+    const seenHome = ratings[homeAbbr] !== undefined;
+    const seenAway = ratings[awayAbbr] !== undefined;
+    eloHome = ratings[homeAbbr] ?? 1500;
+    eloAway = ratings[awayAbbr] ?? 1500;
+    if (!seenHome || !seenAway) {
+      notes.push('Sin histórico reciente para uno de los equipos; su Elo queda en 1500.');
     }
   } else {
     notes.push('Histórico nflverse no disponible: Elo base 1500 para ambos.');
@@ -232,7 +237,42 @@ export async function predictMatch(
     injHome.totalPointsDelta + injAway.totalPointsDelta + wTotalDelta;
 
   const finalMargin = ensembleRaw.margin + adjMargin;
-  const finalTotal = Math.max(20, ensembleRaw.total + adjTotal);
+
+  // --- Total: ridge de puntos + calibración lineal (Claude, 2026-12-16) ---
+  // El ridge ya incluye QB titular, descanso y clima como covariables, así
+  // que sobre el total calibrado solo se suma el ajuste de lesiones (que el
+  // ridge no ve); sumar también QB/clima sería doble conteo. Si el ridge no
+  // se puede ajustar, degradación explícita al total del ensemble.
+  let finalTotal: number;
+  const ridgeModel = historyGames.length > 0 ? fitRidge(historyGames, matchDay) : null;
+  if (ridgeModel) {
+    const outNames = (players: PlayerInfo[]) =>
+      players.filter((pl) => pl.status === 'OUT').map((pl) => pl.name);
+    const scheduled = historyGames.find(
+      (g) => g.gameday === matchDay && g.homeTeam === homeAbbr && g.awayTeam === awayAbbr
+    );
+    const ridge = ridgePredictTotal(ridgeModel, {
+      home: homeAbbr,
+      away: awayAbbr,
+      neutral: match.neutralSite ?? scheduled?.neutral ?? false,
+      homeQb: inferProbableQb(historyGames, homeAbbr, matchDay, outNames(homePlayers)),
+      awayQb: inferProbableQb(historyGames, awayAbbr, matchDay, outNames(awayPlayers)),
+      homeRest: scheduled?.homeRest ?? null,
+      awayRest: scheduled?.awayRest ?? null,
+      roof: scheduled?.roof ?? (stadium?.roof === 'dome' ? 'dome' : stadium ? 'outdoors' : null),
+      // Clima de pronóstico (Open-Meteo vía weather, °C/km/h) a °F/mph.
+      tempF: weather.meta.status === 'unknown' ? null : weather.temperatureC * 9 / 5 + 32,
+      windMph: weather.meta.status === 'unknown' ? null : weather.windSpeedKph * 0.621371,
+    });
+    const injuryAdjTotal = injHome.totalPointsDelta + injAway.totalPointsDelta;
+    finalTotal = Math.max(20, applyTotalCalibration(ridge.total) + injuryAdjTotal);
+    if (ridge.flags.length > 0) {
+      notes.push(`Total ridge con degradación: ${ridge.flags.join(', ')}.`);
+    }
+  } else {
+    finalTotal = Math.max(20, ensembleRaw.total + adjTotal);
+    notes.push('Ridge del total no disponible (histórico insuficiente); total del ensemble sin calibrar.');
+  }
 
   const finalPred = predictionFromMarginTotal(finalMargin, finalTotal, 'ensemble+adjustments');
   const calHome = applyCalibration(finalPred.homeWinProb, calibration);

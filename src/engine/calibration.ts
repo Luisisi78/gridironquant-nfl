@@ -93,3 +93,25 @@ export function expectedCalibrationError(preds: number[], outcomes: number[], nB
   }
   return ece;
 }
+/**
+ * Calibración lineal del total: total_final = intercept + slope · total_ridge
+ * (diseño de Claude, integrado 2026-12-16). Corrige sesgo y escala del total
+ * crudo del ridge (src/engine/ridgeTotal.ts).
+ *
+ * Coeficientes ajustados sobre predicciones FUERA DE MUESTRA walk-forward
+ * (refit semanal del ridge, QB = último titular, REG 2022–2026 hasta el
+ * 2026-12-14, n=1295): intercept 6.4116, slope 0.8500. En la ventana de
+ * evaluación REG 2022–2024 (n=815) el total calibrado dio MAE 10.41 y sesgo
+ * −0.36, vs 11.57 y +3.63 del total anterior del ensemble. Reajustar cuando
+ * haya una temporada completa más de predicciones walk-forward.
+ */
+export const TOTAL_CALIBRATION = {
+  intercept: 6.4116,
+  slope: 0.85,
+  fittedThrough: '2026-12-14',
+  nFit: 1295,
+} as const;
+
+export function applyTotalCalibration(ridgeTotal: number): number {
+  return TOTAL_CALIBRATION.intercept + TOTAL_CALIBRATION.slope * ridgeTotal;
+}

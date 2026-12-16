@@ -3,6 +3,7 @@
 import { cached } from './cache';
 import { Capacitor } from '@capacitor/core';
 import { CapacitorHttp } from '@capacitor/core';
+import { processHistoricalElo, DEFAULT_ELO_CONFIG } from '../engine/elo';
 
 const NFLVERSE_GAMES_URL =
   'https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv';
@@ -28,6 +29,31 @@ export interface NflverseTeamWeek {
   off_pass_epa?: number;
   off_rush_epa?: number;
   pace_plays?: number;
+}
+
+/**
+ * Partido completo de games.csv con los campos que usa el ridge del total
+ * (QB titular, descanso, techo, clima histórico). temp en °F y wind en mph,
+ * como los publica nflverse. Marcadores null = partido aún no jugado.
+ */
+export interface NflverseGame {
+  season: number;
+  week: number;
+  gameday: string;
+  homeTeam: string;
+  awayTeam: string;
+  homeScore: number | null;
+  awayScore: number | null;
+  neutral: boolean;
+  homeRest: number | null;
+  awayRest: number | null;
+  roof: string | null;
+  tempF: number | null;
+  windMph: number | null;
+  homeQbId: string | null;
+  awayQbId: string | null;
+  homeQbName: string | null;
+  awayQbName: string | null;
 }
 
 // Descarga CSV en crudo (native o web) y lo parsea a filas.
@@ -79,93 +105,109 @@ function splitCsvLine(line: string): string[] {
   return res;
 }
 
+const numOrNull = (v: string | undefined): number | null => {
+  if (v === undefined || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+const strOrNull = (v: string | undefined): string | null =>
+  v === undefined || v === '' ? null : v;
+
 /**
- * Descarga y cachea los resultados históricos de una temporada desde nflverse
- * (archivo `games.csv` del repositorio `nflverse-data`).
- * URL pública sin API Key (asset del release "schedules"; la ruta
+ * Descarga y cachea games.csv (asset del release "schedules"; la ruta
  * raw.githubusercontent.com/.../releases/games/games.csv devuelve 404):
  *   https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv
+ * Solo temporadas recientes: el CSV trae desde 1999 y para Elo/ridge basta
+ * la ventana reciente; además evita procesar miles de filas.
  */
-export async function fetchNflverseGames(force = false): Promise<NflverseTeamWeek[]> {
-  const key = 'nflverse:games';
+async function fetchGameRows(force = false): Promise<NflverseGame[]> {
   return cached(
-    key,
+    'nflverse:game-rows',
     async () => {
-      const url = NFLVERSE_GAMES_URL;
-      const csv = await fetchCsv(url);
+      const csv = await fetchCsv(NFLVERSE_GAMES_URL);
       const rows = parseCsv(csv);
-      const mapped: NflverseTeamWeek[] = [];
-      // Solo temporadas recientes: el CSV trae desde 1999 y para Elo basta
-      // la ventana de entrenamiento; además evita procesar miles de filas.
       const maxSeason = Math.max(...rows.map((r) => Number(r.season) || 0));
+      const out: NflverseGame[] = [];
       for (const r of rows) {
-        if (Number(r.season) < maxSeason - 5) continue;
         const season = Number(r.season);
         const week = Number(r.week);
-        if (!season || !week) continue;
-        const home = r.home_team;
-        const away = r.away_team;
-        const homeScore = Number(r.home_score);
-        const awayScore = Number(r.away_score);
-        if (!home || !away || Number.isNaN(homeScore) || Number.isNaN(awayScore)) continue;
-
-        // Fila para el equipo local
-        mapped.push({
-          season, week, team: home, opponent_team: away,
-          team_score: homeScore, opponent_score: awayScore,
-          result: homeScore > awayScore ? 'W' : homeScore < awayScore ? 'L' : 'T',
-          home_team: home, away_team: away, gameday: r.gameday,
-        });
-        // Fila para el equipo visitante
-        mapped.push({
-          season, week, team: away, opponent_team: home,
-          team_score: awayScore, opponent_score: homeScore,
-          result: awayScore > homeScore ? 'W' : awayScore < homeScore ? 'L' : 'T',
-          home_team: home, away_team: away, gameday: r.gameday,
+        if (!season || !week || season < maxSeason - 5) continue;
+        if (!r.home_team || !r.away_team || !r.gameday) continue;
+        out.push({
+          season, week, gameday: r.gameday,
+          homeTeam: r.home_team, awayTeam: r.away_team,
+          homeScore: numOrNull(r.home_score),
+          awayScore: numOrNull(r.away_score),
+          neutral: (r.location ?? '').toLowerCase() === 'neutral',
+          homeRest: numOrNull(r.home_rest),
+          awayRest: numOrNull(r.away_rest),
+          roof: strOrNull(r.roof),
+          tempF: numOrNull(r.temp),
+          windMph: numOrNull(r.wind),
+          homeQbId: strOrNull(r.home_qb_id),
+          awayQbId: strOrNull(r.away_qb_id),
+          homeQbName: strOrNull(r.home_qb_name),
+          awayQbName: strOrNull(r.away_qb_name),
         });
       }
-      return mapped;
+      return out;
     },
     1000 * 60 * 60 * 24, // 24 h
     force
   );
 }
 
-/** Construye un mapa Elo inicial por equipo usando histórico nflverse. */
+/** Partidos completos (jugados y futuros) de las últimas 6 temporadas. */
+export async function fetchNflverseGameRows(force = false): Promise<NflverseGame[]> {
+  return fetchGameRows(force);
+}
+
+/** Resultados históricos como 2 filas por partido (una por equipo). */
+export async function fetchNflverseGames(force = false): Promise<NflverseTeamWeek[]> {
+  const games = await fetchGameRows(force);
+  const mapped: NflverseTeamWeek[] = [];
+  for (const g of games) {
+    if (g.homeScore === null || g.awayScore === null) continue;
+    mapped.push({
+      season: g.season, week: g.week, team: g.homeTeam, opponent_team: g.awayTeam,
+      team_score: g.homeScore, opponent_score: g.awayScore,
+      result: g.homeScore > g.awayScore ? 'W' : g.homeScore < g.awayScore ? 'L' : 'T',
+      home_team: g.homeTeam, away_team: g.awayTeam, gameday: g.gameday,
+    });
+    mapped.push({
+      season: g.season, week: g.week, team: g.awayTeam, opponent_team: g.homeTeam,
+      team_score: g.awayScore, opponent_score: g.homeScore,
+      result: g.awayScore > g.homeScore ? 'W' : g.awayScore < g.homeScore ? 'L' : 'T',
+      home_team: g.homeTeam, away_team: g.awayTeam, gameday: g.gameday,
+    });
+  }
+  return mapped;
+}
+
+/**
+ * Mapa Elo inicial por equipo usando histórico nflverse.
+ * Delega en el motor Elo 538 (src/engine/elo.ts) para no tener dos
+ * implementaciones divergentes.
+ */
 export function computeInitialElos(
   games: NflverseTeamWeek[],
-  k = 20,
-  hfa = 55
+  k = DEFAULT_ELO_CONFIG.k,
+  hfa = DEFAULT_ELO_CONFIG.hfa
 ): Record<string, number> {
-  const elo: Record<string, number> = {};
-  const get = (t: string) => elo[t] ?? 1500;
   const seen = new Set<string>();
-  const ordered = [...games].sort((a, b) => (a.season - b.season) || (a.week - b.week));
-
-  for (const g of ordered) {
-    if (g.team > g.opponent_team) continue; // procesar cada partido una vez
+  const eloGames = [];
+  for (const g of games) {
+    if (g.team !== g.home_team) continue; // una fila por partido: la del local
     const key = `${g.season}-${g.week}-${g.home_team}-${g.away_team}`;
     if (seen.has(key)) continue;
     seen.add(key);
-
-    const home = g.home_team!; const away = g.away_team!;
-    const rHome = get(home); const rAway = get(away);
-    const expHome = 1 / (1 + Math.pow(10, (rAway - (rHome + hfa)) / 400));
-    const homeWon = g.team_score > g.opponent_score || (g.team === home && g.result === 'W');
-    const score = g.team === home
-      ? (g.team_score > g.opponent_score ? 1 : g.team_score < g.opponent_score ? 0 : 0.5)
-      : (g.team_score > g.opponent_score ? 1 : g.team_score < g.opponent_score ? 0 : 0.5);
-
-    // MOV multiplier (538-style simplificado)
-    const winnerScore = Math.max(g.team_score, g.opponent_score);
-    const loserScore = Math.min(g.team_score, g.opponent_score);
-    const mov = winnerScore - loserScore;
-    const movMult = Math.log(Math.abs(mov) + 1) * 2.2 / (Math.abs(rHome - rAway) * 0.001 + 2.2);
-
-    const delta = k * movMult * (score - expHome);
-    elo[home] = rHome + delta;
-    elo[away] = rAway - delta;
-    void homeWon;
+    eloGames.push({
+      dateIso: g.gameday ? `${g.gameday}T00:00:00Z` : `${g.season}-09-01T00:00:00Z`,
+      homeTeam: g.home_team!,
+      awayTeam: g.away_team!,
+      homeScore: g.team_score,
+      awayScore: g.opponent_score,
+    });
   }
-  return elo;
+  return processHistoricalElo(eloGames, { ...DEFAULT_ELO_CONFIG, k, hfa }).ratings;
 }
