@@ -54,7 +54,7 @@ def _read(path: Path) -> pd.DataFrame:
 # ---------- Datasets individuales ----------
 
 def download_schedules() -> pd.DataFrame:
-    url = f"{BASE}/schedules/schedules.csv"
+    url = f"{BASE}/schedules/games.csv"
     return _download(url, OUT_ROOT / "schedules" / "schedules.csv")
 
 
