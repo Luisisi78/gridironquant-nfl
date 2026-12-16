@@ -45,5 +45,7 @@ export const STADIUMS: Record<string, Stadium> = {
 };
 
 export function getStadium(teamAbbr: string): Stadium | undefined {
-  return STADIUMS[teamAbbr.toUpperCase()];
+  const abbr = teamAbbr.toUpperCase();
+  // ESPN usa WSH; la tabla (y nflverse) usa WAS.
+  return STADIUMS[abbr === 'WSH' ? 'WAS' : abbr];
 }

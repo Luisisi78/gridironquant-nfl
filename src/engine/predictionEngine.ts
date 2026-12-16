@@ -100,18 +100,26 @@ export async function predictMatch(
   let eloHome = 1500, eloAway = 1500;
   if (historicalRes.status === 'fulfilled' && historicalRes.value.length > 0) {
     const games = historicalRes.value;
-    // Fecha aproximada por temporada/semana (evitamos colapsar todas al 1-sep)
+    // fetchNflverseGames devuelve 2 filas por partido (una por equipo):
+    // nos quedamos con la del local para no procesar cada juego dos veces.
     const state = processHistoricalElo(
-      games.map((g) => ({
-        dateIso: `${g.season}-09-${String(Math.min(28, g.week + 1)).padStart(2, '0')}T00:00:00Z`,
-        homeTeam: g.home_team!,
-        awayTeam: g.away_team!,
-        homeScore: g.team === g.home_team ? g.team_score : g.opponent_score,
-        awayScore: g.team === g.home_team ? g.opponent_score : g.team_score,
-      }))
+      games
+        .filter((g) => g.team === g.home_team)
+        .map((g) => ({
+          dateIso: g.gameday
+            ? `${g.gameday}T00:00:00Z`
+            : `${g.season}-09-${String(Math.min(28, g.week + 1)).padStart(2, '0')}T00:00:00Z`,
+          homeTeam: g.home_team!,
+          awayTeam: g.away_team!,
+          homeScore: g.team_score,
+          awayScore: g.opponent_score,
+        }))
     );
-    eloHome = state.ratings[match.home.abbreviation.toUpperCase()] ?? 1500;
-    eloAway = state.ratings[match.away.abbreviation.toUpperCase()] ?? 1500;
+    // ESPN usa LAR/WSH; nflverse usa LA/WAS.
+    const toNflverseAbbr = (abbr: string) =>
+      abbr === 'LAR' ? 'LA' : abbr === 'WSH' ? 'WAS' : abbr;
+    eloHome = state.ratings[toNflverseAbbr(match.home.abbreviation.toUpperCase())] ?? 1500;
+    eloAway = state.ratings[toNflverseAbbr(match.away.abbreviation.toUpperCase())] ?? 1500;
     if (eloHome === 1500 && eloAway === 1500) {
       notes.push('No hay histórico reciente para estos equipos; Elo en 1500.');
     }
@@ -149,8 +157,11 @@ export async function predictMatch(
   const awayPpg = awayStats.gamesPlayed > 0 ? awayStats.pointsFor / awayStats.gamesPlayed : 22;
   const homePapg = homeStats.gamesPlayed > 0 ? homeStats.pointsAgainst / homeStats.gamesPlayed : 22;
   const awayPapg = awayStats.gamesPlayed > 0 ? awayStats.pointsAgainst / awayStats.gamesPlayed : 22;
-  const effMargin = effHome - effAway || ((homePpg - homePapg) - (awayPpg - awayPapg)) * 0.8;
-  const effTotal = homePpg + awayPpg;
+  const rawEffMargin = effHome - effAway || ((homePpg - homePapg) - (awayPpg - awayPapg)) * 0.8;
+  // La escala de netEfficiencyPoints se dispara con stats reales (llegaba a
+  // márgenes de 55): se acota a un rango NFL plausible.
+  const effMargin = Math.max(-21, Math.min(21, rawEffMargin));
+  const effTotal = Math.max(20, Math.min(80, homePpg + awayPpg));
   const effPred: ModelPrediction = predictionFromMarginTotal(effMargin, effTotal, 'efficiency');
 
   // --- ONNX ---
@@ -158,6 +169,7 @@ export async function predictMatch(
   let onnxAway = effPred;
   let onnxMargin = effPred;
   let onnxTotal = effPred;
+  let onnxRan = false;
   let modelVersion = 'offline-fallback';
   let manifest: OnnxModelManifest | null = null;
 
@@ -181,6 +193,7 @@ export async function predictMatch(
         out.homePoints - out.awayPoints, out.homePoints + out.awayPoints, 'onnx_home'
       );
       onnxAway = onnxHome;
+      onnxRan = true;
     } catch (e) {
       notes.push(`ONNX no ejecutado (${String(e)}); usando fallback de eficiencia.`);
     }
@@ -189,9 +202,18 @@ export async function predictMatch(
   }
 
   // --- Ensemble ---
-  const ensembleWeights = (manifest as any)?.ensemble_weights ?? {
+  const ensembleWeights = { ...((manifest as any)?.ensemble_weights ?? {
     elo: 1, efficiency: 1, onnx_homePoints: 1, onnx_awayPoints: 1, onnx_margin: 1, onnx_total: 1,
-  };
+  }) };
+  if (!onnxRan) {
+    // Sin ONNX real, sus pesos se reparten entre los modelos que sí corrieron
+    // (antes se rellenaba con la predicción de eficiencia repetida 4 veces).
+    ensembleWeights.onnx_homePoints = 0;
+    ensembleWeights.onnx_awayPoints = 0;
+    ensembleWeights.onnx_margin = 0;
+    ensembleWeights.onnx_total = 0;
+    notes.push('ONNX excluido del ensemble; predicción solo con Elo/eficiencia.');
+  }
   const ensembleRaw = combineEnsemble(
     {
       elo: eloPred, efficiency: effPred,
@@ -275,10 +297,10 @@ export async function predictMatch(
   };
 
   return {
-    match, teamModels: [eloPred, effPred, onnxMargin],
+    match, teamModels: onnxRan ? [eloPred, effPred, onnxMargin] : [eloPred, effPred],
     ensemble: finalPred, simulation: sim, factors,
     playerProjections: projections, reliability, dataQuality,
-    generatedAt: new Date().toISOString(), modelVersion, seed,
+    generatedAt: new Date().toISOString(), modelVersion, seed, notes,
   };
 }
 
@@ -308,6 +330,12 @@ function parseTeamStats(
     return manualOverride ? { ...defaults, ...manualOverride, meta: makeMeta('Manual', 'manual') } : defaults;
   }
   const parsed = statsFromFlat(res.value.data, teamId, res.value.meta);
+  if (parsed.pointsFor <= 0 && parsed.pointsAgainst <= 0 && !manualOverride) {
+    // ESPN respondió pero no traía puntos utilizables: fallback NEUTRO y
+    // explícito (meta unknown), no ceros disfrazados de stats reales.
+    notes.push(`Stats de ${label} sin puntos utilizables; se usan valores neutros.`);
+    return defaults;
+  }
   return manualOverride ? { ...parsed, ...manualOverride, meta: makeMeta('Manual', 'manual') } : parsed;
 }
 
@@ -325,21 +353,35 @@ function statsFromFlat(flat: Record<string, number>, teamId: string, meta: DataM
   if (!Number.isFinite(games)) games = (Number.isFinite(w) ? w : 0) + (Number.isFinite(l) ? l : 0) + (Number.isFinite(t) ? t : 0);
   if (!Number.isFinite(games) || games <= 0) games = 17;
 
-  const ppg = get('pointspergame', 'avgpointspergame', 'ppg');
-  const papg = get('pointsallowedpergame', 'avgpointsallowedpergame', 'papg');
+  // Nombres reales de ESPN /teams/{id}/statistics (verificados 2026-12-16):
+  // totalpointspergame, opp_totalpointspergame (results.opponent),
+  // totalgiveaways, totaloffensiveplays, thirddownconvpct/redzonetouchdownpct
+  // vienen en porcentaje 0-100, no en fracción.
+  const ppg = get('totalpointspergame', 'avgpointsfor', 'pointspergame', 'ppg');
+  const papg = get('opp_totalpointspergame', 'avgpointsagainst', 'pointsallowedpergame', 'papg');
   const passYpg = get('netpassingyardspergame', 'passingyardspergame', 'passypg');
   const rushYpg = get('rushingyardspergame', 'rushypg');
-  const third = get('thirddownconvpct', 'thirddownefficiency');
-  const rz = get('redzonetouchdownpct', 'redzonetd');
-  const to = get('turnovers', 'giveaways');
-  const plays = get('playspergame');
-  const sack = get('sacksallowedpergame');
+  const thirdRaw = get('thirddownconvpct', 'thirddownefficiency');
+  const third = Number.isFinite(thirdRaw) && thirdRaw > 1 ? thirdRaw / 100 : thirdRaw;
+  const rzRaw = get('redzonetouchdownpct', 'redzonetd');
+  const rz = Number.isFinite(rzRaw) && rzRaw > 1 ? rzRaw / 100 : rzRaw;
+  const to = get('totalgiveaways', 'turnovers', 'giveaways');
+  const totalPlays = get('totaloffensiveplays');
+  const plays = Number.isFinite(totalPlays) && games > 0
+    ? totalPlays / games
+    : get('playspergame');
+  // Sacks permitidos: los sacks defensivos del rival (results.opponent).
+  const oppSacks = get('opp_sacks');
+  const sack = Number.isFinite(oppSacks) && games > 0 ? oppSacks / games : get('sacksallowedpergame');
 
   const pointsFor = Number.isFinite(ppg) ? ppg * games : 0;
   const pointsAgainst = Number.isFinite(papg) ? papg * games : 0;
   const passYards = Number.isFinite(passYpg) ? passYpg * games : 0;
   const rushYards = Number.isFinite(rushYpg) ? rushYpg * games : 0;
-  const ypp = get('yardsperplay');
+  const totalYards = get('totalyards');
+  const ypp = Number.isFinite(totalYards) && Number.isFinite(totalPlays) && totalPlays > 0
+    ? totalYards / totalPlays
+    : get('yardsperplay');
   const offenseYpp =
     Number.isFinite(ypp) && ypp > 0
       ? ypp
@@ -464,25 +506,31 @@ function buildFeatureVector(args: {
   const a = args;
   const hg = Math.max(1, a.homeStats.gamesPlayed);
   const ag = Math.max(1, a.awayStats.gamesPlayed);
+  // Nombres EXACTOS del manifest (training/preprocessing/features.py).
+  // ESPN da promedios de temporada, no de últimas 4 semanas: se usan como
+  // proxy de L4_* (documentado; mejor que ceros). EPA/success no vienen de
+  // ESPN: diff 0 y el scaler del manifest los centra.
+  const homePpg = a.homeStats.pointsFor / hg;
+  const awayPpg = a.awayStats.pointsFor / ag;
+  const homePapg = a.homeStats.pointsAgainst / hg;
+  const awayPapg = a.awayStats.pointsAgainst / ag;
   return {
-    elo_diff: a.eloHome - a.eloAway,
-    elo_home: a.eloHome, elo_away: a.eloAway,
-    home_epa: a.homeStats.epaPerPlay, away_epa: a.awayStats.epaPerPlay,
-    home_success: a.homeStats.successRate, away_success: a.awayStats.successRate,
-    home_pass_epa: a.homeStats.passEpa, away_pass_epa: a.awayStats.passEpa,
-    home_rush_epa: a.homeStats.rushEpa, away_rush_epa: a.awayStats.rushEpa,
-    home_ypa: a.homeStats.yardsPerPlay, away_ypa: a.awayStats.yardsPerPlay,
-    home_ppg: a.homeStats.pointsFor / hg, away_ppg: a.awayStats.pointsFor / ag,
-    home_papg: a.homeStats.pointsAgainst / hg, away_papg: a.awayStats.pointsAgainst / ag,
-    home_third_down: a.homeStats.thirdDownConv, away_third_down: a.awayStats.thirdDownConv,
-    home_rz: a.homeStats.redZoneTdRate, away_rz: a.awayStats.redZoneTdRate,
-    home_sack_rate: a.homeStats.sackRate, away_sack_rate: a.awayStats.sackRate,
-    home_rest: a.restHome, away_rest: a.restAway,
-    weather_temp: a.weather.temperatureC, weather_wind: a.weather.windSpeedKph,
-    weather_gust: a.weather.windGustKph, weather_precip: a.weather.precipitationMm,
-    is_dome: a.weather.isDome ? 1 : 0, altitude: a.altitudeM,
-    qb_home_delta: a.qbHomeDelta, qb_away_delta: a.qbAwayDelta,
-    injury_home_delta: a.injHomeDelta, injury_away_delta: a.injAwayDelta,
+    diff_elo: a.eloHome - a.eloAway,
+    diff_L4_ppg: homePpg - awayPpg,
+    diff_L4_papg: homePapg - awayPapg,
+    diff_L4_epa_per_play: a.homeStats.epaPerPlay - a.awayStats.epaPerPlay,
+    diff_L4_def_epa_per_play: 0,
+    diff_L4_pass_epa: a.homeStats.passEpa - a.awayStats.passEpa,
+    diff_L4_rush_epa: a.homeStats.rushEpa - a.awayStats.rushEpa,
+    diff_L4_success_rate: a.homeStats.successRate - a.awayStats.successRate,
+    diff_L4_yards_per_play: a.homeStats.yardsPerPlay - a.awayStats.yardsPerPlay,
+    diff_L4_third_down: a.homeStats.thirdDownConv - a.awayStats.thirdDownConv,
+    diff_L4_red_zone_td: a.homeStats.redZoneTdRate - a.awayStats.redZoneTdRate,
+    diff_L4_turnovers: a.homeStats.turnovers / hg - a.awayStats.turnovers / ag,
+    diff_L4_sack_rate: a.homeStats.sackRate - a.awayStats.sackRate,
+    diff_L4_pace: a.homeStats.pacePlaysPerGame - a.awayStats.pacePlaysPerGame,
+    home_rest_days: a.restHome,
+    away_rest_days: a.restAway,
   };
 }
 

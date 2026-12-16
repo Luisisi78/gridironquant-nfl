@@ -99,9 +99,18 @@ export async function runModel(
 ): Promise<OnnxPredictionResult> {
   const manifest = await loadManifest();
   if (!manifest) throw new Error('manifest.json no disponible');
-  const spec = manifest.models[key];
+  // El pipeline Python exporta home_score/away_score; el código usa
+  // homePoints/awayPoints. Aceptamos ambas claves.
+  const manifestKey = key === 'homePoints' ? 'home_score'
+    : key === 'awayPoints' ? 'away_score' : key;
+  const spec = (manifest.models as Record<string, any>)[manifestKey]
+    ?? (manifest.models as Record<string, any>)[key];
+  if (!spec) throw new Error(`Modelo ${key} no está en manifest.json`);
   const session = await getSession(spec.file);
-  const input = standardize(features, spec.features, manifest.scaler);
+  // Los pipelines de sklearn ya traen su StandardScaler dentro del ONNX
+  // (y XGBoost/LightGBM se entrenaron con valores crudos), así que se
+  // alimentan los valores crudos. Estandarizar aquí sería doble escala.
+  const input = new Float32Array(spec.features.map((name: string) => features[name] ?? 0));
 
   const tensor = new ort.Tensor('float32', input, [1, input.length]);
   const feeds: Record<string, ort.Tensor> = { [spec.inputName]: tensor };

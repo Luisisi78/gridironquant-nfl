@@ -117,6 +117,12 @@ export default function PredictionReport({ report }: Props) {
         </div>
       </div>
 
+      {report.notes && report.notes.length > 0 && (
+        <div className="text-xs text-amber-400/90 space-y-1">
+          {report.notes.map((n, i) => <div key={i}>⚠ {n}</div>)}
+        </div>
+      )}
+
       <div className="text-xs text-slate-500 text-center">
         Modelo {report.modelVersion} · semilla {report.seed} ·{' '}
         {new Date(report.generatedAt).toLocaleString('es-ES')}

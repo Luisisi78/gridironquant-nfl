@@ -91,12 +91,12 @@ export async function fetchTeamStats(teamId: string, force = false) {
 export function flattenTeamStats(raw: any): Record<string, number> {
   const out: Record<string, number> = {};
 
-  const visitCategory = (cat: any) => {
+  const visitCategory = (cat: any, prefix = '') => {
     for (const s of cat?.stats ?? []) {
       const name = String(s?.name ?? s?.shortDisplayName ?? '').toLowerCase();
       if (!name) continue;
       const val = Number(s?.value ?? s?.displayValue);
-      if (Number.isFinite(val)) out[name] = val;
+      if (Number.isFinite(val)) out[prefix + name] = val;
     }
   };
 
@@ -104,9 +104,13 @@ export function flattenTeamStats(raw: any): Record<string, number> {
     for (const c of splits?.categories ?? []) visitCategory(c);
   };
 
-  // Forma A: results.stats.categories
+  // Forma A: results.stats.categories (propias) y results.opponent
+  // (del rival: ahí vive p. ej. totalPointsPerGame permitido).
   if (raw?.results?.stats) {
     for (const c of raw.results.stats.categories ?? []) visitCategory(c);
+  }
+  if (Array.isArray(raw?.results?.opponent)) {
+    for (const c of raw.results.opponent) visitCategory(c, 'opp_');
   }
   // Forma B: splits.categories
   if (raw?.splits) visitSplits(raw.splits);

@@ -4,7 +4,8 @@ import { cached } from './cache';
 import { Capacitor } from '@capacitor/core';
 import { CapacitorHttp } from '@capacitor/core';
 
-const NFLVERSE_BASE = 'https://raw.githubusercontent.com/nflverse/nflverse-data/master/';
+const NFLVERSE_GAMES_URL =
+  'https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv';
 
 export interface NflverseTeamWeek {
   season: number;
@@ -18,6 +19,7 @@ export interface NflverseTeamWeek {
   div_game?: number;
   home_team?: string;
   away_team?: string;
+  gameday?: string;
   // Métricas avanzadas provistas por nflfastR (si están en el CSV):
   off_epa_per_play?: number;
   def_epa_per_play?: number;
@@ -80,19 +82,24 @@ function splitCsvLine(line: string): string[] {
 /**
  * Descarga y cachea los resultados históricos de una temporada desde nflverse
  * (archivo `games.csv` del repositorio `nflverse-data`).
- * URL pública sin API Key:
- *   https://raw.githubusercontent.com/nflverse/nflverse-data/master/releases/games/games.csv
+ * URL pública sin API Key (asset del release "schedules"; la ruta
+ * raw.githubusercontent.com/.../releases/games/games.csv devuelve 404):
+ *   https://github.com/nflverse/nflverse-data/releases/download/schedules/games.csv
  */
 export async function fetchNflverseGames(force = false): Promise<NflverseTeamWeek[]> {
   const key = 'nflverse:games';
   return cached(
     key,
     async () => {
-      const url = `${NFLVERSE_BASE}releases/games/games.csv`;
+      const url = NFLVERSE_GAMES_URL;
       const csv = await fetchCsv(url);
       const rows = parseCsv(csv);
       const mapped: NflverseTeamWeek[] = [];
+      // Solo temporadas recientes: el CSV trae desde 1999 y para Elo basta
+      // la ventana de entrenamiento; además evita procesar miles de filas.
+      const maxSeason = Math.max(...rows.map((r) => Number(r.season) || 0));
       for (const r of rows) {
+        if (Number(r.season) < maxSeason - 5) continue;
         const season = Number(r.season);
         const week = Number(r.week);
         if (!season || !week) continue;
@@ -107,14 +114,14 @@ export async function fetchNflverseGames(force = false): Promise<NflverseTeamWee
           season, week, team: home, opponent_team: away,
           team_score: homeScore, opponent_score: awayScore,
           result: homeScore > awayScore ? 'W' : homeScore < awayScore ? 'L' : 'T',
-          home_team: home, away_team: away,
+          home_team: home, away_team: away, gameday: r.gameday,
         });
         // Fila para el equipo visitante
         mapped.push({
           season, week, team: away, opponent_team: home,
           team_score: awayScore, opponent_score: homeScore,
           result: awayScore > homeScore ? 'W' : awayScore < homeScore ? 'L' : 'T',
-          home_team: home, away_team: away,
+          home_team: home, away_team: away, gameday: r.gameday,
         });
       }
       return mapped;

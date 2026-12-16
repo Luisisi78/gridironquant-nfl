@@ -48,4 +48,6 @@ export interface PredictionReport {
   generatedAt: string;
   modelVersion: string;
   seed: number;
+  /** Avisos de fallback/datos faltantes, visibles para el usuario. */
+  notes?: string[];
 }
