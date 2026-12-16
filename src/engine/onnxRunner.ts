@@ -48,12 +48,16 @@ export interface OnnxModelManifest {
 let cachedManifest: OnnxModelManifest | null = null;
 const sessions = new Map<string, ort.InferenceSession>();
 
-export async function loadManifest(): Promise<OnnxModelManifest> {
+export async function loadManifest(): Promise<OnnxModelManifest | null> {
   if (cachedManifest) return cachedManifest;
-  const res = await fetch('/models/manifest.json');
-  if (!res.ok) throw new Error('manifest.json no encontrado. Ejecuta training/export/export_onnx.py');
-  cachedManifest = (await res.json()) as OnnxModelManifest;
-  return cachedManifest;
+  try {
+    const res = await fetch('/models/manifest.json');
+    if (!res.ok) return null;
+    cachedManifest = (await res.json()) as OnnxModelManifest;
+    return cachedManifest;
+  } catch {
+    return null;
+  }
 }
 
 async function getSession(modelFile: string): Promise<ort.InferenceSession> {
@@ -94,6 +98,7 @@ export async function runModel(
   features: Record<string, number>
 ): Promise<OnnxPredictionResult> {
   const manifest = await loadManifest();
+  if (!manifest) throw new Error('manifest.json no disponible');
   const spec = manifest.models[key];
   const session = await getSession(spec.file);
   const input = standardize(features, spec.features, manifest.scaler);

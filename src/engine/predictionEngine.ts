@@ -1,14 +1,3 @@
-/**
- * Orquestador del motor predictivo.
- *
- * - Consulta en paralelo todos los endpoints usando Promise.allSettled.
- * - Un endpoint que falla no tumba el análisis; se marca la variable como
- *   "unknown" y se registra en notes.
- * - Construye features, ejecuta modelos (Elo, eficiencia, ONNX ensemble),
- *   calcula ajustes de QB/lesiones/clima, corre Monte Carlo, y devuelve
- *   un PredictionReport completo.
- */
-
 import {
   MatchInfo, PlayerInfo, TeamStats, WeatherData, DataMeta,
 } from '../types';
@@ -16,7 +5,9 @@ import { PlayerProjection, ModelPrediction, ModelReliability } from '../types/mo
 import {
   ManualAdjustments, PredictionReport, SimulationResult, FactorContribution,
 } from '../types/prediction';
-import { fetchTeamStats, fetchTeamRoster, fetchInjuries } from '../services/espnService';
+import {
+  fetchTeamStats, fetchTeamRoster, fetchInjuries, extractAthletes,
+} from '../services/espnService';
 import { fetchWeatherForStadium } from '../services/weatherService';
 import { getStadium } from '../services/stadiums';
 import { makeMeta, isStale } from '../services/dataQuality';
@@ -42,7 +33,6 @@ export interface PredictionOptions {
   calibration?: CalibrationModel;
 }
 
-/** Ejecuta toda la cadena predictiva para un partido. */
 export async function predictMatch(
   match: MatchInfo,
   opts: PredictionOptions = {}
@@ -55,7 +45,6 @@ export async function predictMatch(
   const stadium = getStadium(match.home.abbreviation);
   const notes: string[] = [];
 
-  // ---------- Recolección en paralelo (allSettled) ----------
   const [
     homeStatsRes, awayStatsRes,
     homeRosterRes, awayRosterRes,
@@ -71,18 +60,29 @@ export async function predictMatch(
     loadManifest(),
   ]);
 
-  // ---------- Parsear TeamStats (con fallback a "unknown") ----------
+  // --- TeamStats reales ---
   const homeStats = parseTeamStats(match.home.id, homeStatsRes, manual.homeStats, notes, 'home');
   const awayStats = parseTeamStats(match.away.id, awayStatsRes, manual.awayStats, notes, 'away');
 
-  // ---------- Jugadores ----------
-  const homePlayersRaw = parseRoster(match.home.id, homeRosterRes, injuriesRes);
-  const awayPlayersRaw = parseRoster(match.away.id, awayRosterRes, injuriesRes);
+  // --- Jugadores ---
+  const statusByPlayerId = new Map<string, PlayerInfo['status']>();
+  if (injuriesRes.status === 'fulfilled') {
+    for (const g of injuriesRes.value.data?.injuries ?? []) {
+      for (const inj of g.injuries ?? []) {
+        const pid = inj.athlete?.id;
+        const st = mapInjuryStatus(inj.status);
+        if (pid) statusByPlayerId.set(pid, st);
+      }
+    }
+  }
+  const homePlayers = applyPlayerManualAdjustments(
+    parseRoster(match.home.id, homeRosterRes, statusByPlayerId), manual.homePlayers
+  );
+  const awayPlayers = applyPlayerManualAdjustments(
+    parseRoster(match.away.id, awayRosterRes, statusByPlayerId), manual.awayPlayers
+  );
 
-  const homePlayers = applyPlayerManualAdjustments(homePlayersRaw, manual.homePlayers);
-  const awayPlayers = applyPlayerManualAdjustments(awayPlayersRaw, manual.awayPlayers);
-
-  // ---------- Clima ----------
+  // --- Clima ---
   let weather: WeatherData;
   if (weatherRes.status === 'fulfilled' && weatherRes.value) {
     weather = { ...weatherRes.value, ...(manual.weather ?? {}) } as WeatherData;
@@ -96,40 +96,40 @@ export async function predictMatch(
     notes.push('Clima no disponible: se asume 15°C y sin viento (estado unknown).');
   }
 
-  // ---------- Elo ----------
+  // --- Elo por equipo (por abbr, no por id numérico) ---
   let eloHome = 1500, eloAway = 1500;
   if (historicalRes.status === 'fulfilled' && historicalRes.value.length > 0) {
     const games = historicalRes.value;
-    const abbrToEspnId = new Map<string, string>();
-    // nflverse usa abbr tipo "KC", ESPN usa ids numéricos. Solo usamos abbr como key.
+    // Fecha aproximada por temporada/semana (evitamos colapsar todas al 1-sep)
     const state = processHistoricalElo(
       games.map((g) => ({
-        dateIso: `${g.season}-09-01T00:00:00Z`, // fecha aproximada; el estado final no depende
+        dateIso: `${g.season}-09-${String(Math.min(28, g.week + 1)).padStart(2, '0')}T00:00:00Z`,
         homeTeam: g.home_team!,
         awayTeam: g.away_team!,
         homeScore: g.team === g.home_team ? g.team_score : g.opponent_score,
         awayScore: g.team === g.home_team ? g.opponent_score : g.team_score,
       }))
     );
-    eloHome = state.ratings[match.home.abbreviation] ?? 1500;
-    eloAway = state.ratings[match.away.abbreviation] ?? 1500;
-    void abbrToEspnId;
+    eloHome = state.ratings[match.home.abbreviation.toUpperCase()] ?? 1500;
+    eloAway = state.ratings[match.away.abbreviation.toUpperCase()] ?? 1500;
+    if (eloHome === 1500 && eloAway === 1500) {
+      notes.push('No hay histórico reciente para estos equipos; Elo en 1500.');
+    }
   } else {
     notes.push('Histórico nflverse no disponible: Elo base 1500 para ambos.');
   }
 
-  // ---------- Eficiencia ----------
+  // --- Eficiencia (con EPA reales si están; si no, ppg/papg como proxy) ---
   const effHome = netEfficiencyPoints({ team: homeStats, opponent: awayStats, isHome: true });
   const effAway = netEfficiencyPoints({ team: awayStats, opponent: homeStats, isHome: false });
 
-  // ---------- QB, lesiones, clima ----------
+  // --- QB, lesiones, clima ---
   const qbHome = evaluateQbImpact(homePlayers, manual.qbOverride?.homeQbId);
   const qbAway = evaluateQbImpact(awayPlayers, manual.qbOverride?.awayQbId);
-
   const injHome = evaluateInjuryImpact(homePlayers, match.home.id, homeStats.epaPerPlay);
   const injAway = evaluateInjuryImpact(awayPlayers, match.away.id, awayStats.epaPerPlay);
 
-  const weatherCoefs = ZERO_WEATHER_COEFS; // se sobreescribe si manifest lo trae
+  const weatherCoefs = ZERO_WEATHER_COEFS;
   const weatherIn = {
     weather,
     altitudeM: stadium?.altitudeM ?? 0,
@@ -139,25 +139,29 @@ export async function predictMatch(
   const wTotalDelta = weatherTotalDelta(weatherIn, weatherCoefs);
   const wMarginDelta = weatherMarginDelta(weatherIn, weatherCoefs);
 
-  // ---------- Predicciones parciales ----------
+  // --- Predicciones parciales ---
   const eloMargin = eloToMargin(eloHome, eloAway, DEFAULT_ELO_CONFIG.hfa, match.neutralSite);
-  const eloTotal = 45; // media liga
+  const eloTotal = 45;
   const eloPred: ModelPrediction = predictionFromMarginTotal(eloMargin, eloTotal, 'elo');
 
-  const effMargin = effHome - effAway;
-  const effTotal = homeStats.pointsFor / Math.max(1, homeStats.gamesPlayed) +
-                   awayStats.pointsFor / Math.max(1, awayStats.gamesPlayed);
+  // Eficiencia: si no hay EPA, usamos diffs de puntos por partido
+  const homePpg = homeStats.gamesPlayed > 0 ? homeStats.pointsFor / homeStats.gamesPlayed : 22;
+  const awayPpg = awayStats.gamesPlayed > 0 ? awayStats.pointsFor / awayStats.gamesPlayed : 22;
+  const homePapg = homeStats.gamesPlayed > 0 ? homeStats.pointsAgainst / homeStats.gamesPlayed : 22;
+  const awayPapg = awayStats.gamesPlayed > 0 ? awayStats.pointsAgainst / awayStats.gamesPlayed : 22;
+  const effMargin = effHome - effAway || ((homePpg - homePapg) - (awayPpg - awayPapg)) * 0.8;
+  const effTotal = homePpg + awayPpg;
   const effPred: ModelPrediction = predictionFromMarginTotal(effMargin, effTotal, 'efficiency');
 
-  // ---------- ONNX ----------
-  let onnxHome = predictionFromMarginTotal(effMargin, effTotal, 'onnx_home');
-  let onnxAway = predictionFromMarginTotal(effMargin, effTotal, 'onnx_away');
-  let onnxMargin = predictionFromMarginTotal(effMargin, effTotal, 'onnx_margin');
-  let onnxTotal  = predictionFromMarginTotal(effMargin, effTotal, 'onnx_total');
+  // --- ONNX ---
+  let onnxHome = effPred;
+  let onnxAway = effPred;
+  let onnxMargin = effPred;
+  let onnxTotal = effPred;
   let modelVersion = 'offline-fallback';
   let manifest: OnnxModelManifest | null = null;
 
-  if (manifestRes.status === 'fulfilled') {
+  if (manifestRes.status === 'fulfilled' && manifestRes.value) {
     manifest = manifestRes.value;
     modelVersion = manifest.version;
     try {
@@ -172,11 +176,11 @@ export async function predictMatch(
       });
       const out = await runAllModels(features);
       onnxMargin = predictionFromMarginTotal(out.margin, out.total, 'onnx_margin');
-      onnxTotal  = predictionFromMarginTotal(out.margin, out.total, 'onnx_total');
-      onnxHome   = predictionFromMarginTotal(
+      onnxTotal = predictionFromMarginTotal(out.margin, out.total, 'onnx_total');
+      onnxHome = predictionFromMarginTotal(
         out.homePoints - out.awayPoints, out.homePoints + out.awayPoints, 'onnx_home'
       );
-      onnxAway   = onnxHome;
+      onnxAway = onnxHome;
     } catch (e) {
       notes.push(`ONNX no ejecutado (${String(e)}); usando fallback de eficiencia.`);
     }
@@ -184,78 +188,55 @@ export async function predictMatch(
     notes.push('manifest.json no disponible: ONNX en fallback.');
   }
 
-  // ---------- Ensemble ----------
+  // --- Ensemble ---
   const ensembleWeights = (manifest as any)?.ensemble_weights ?? {
     elo: 1, efficiency: 1, onnx_homePoints: 1, onnx_awayPoints: 1, onnx_margin: 1, onnx_total: 1,
   };
   const ensembleRaw = combineEnsemble(
     {
-      elo: eloPred,
-      efficiency: effPred,
-      onnxHomePoints: onnxHome,
-      onnxAwayPoints: onnxAway,
-      onnxMargin,
-      onnxTotal,
+      elo: eloPred, efficiency: effPred,
+      onnxHomePoints: onnxHome, onnxAwayPoints: onnxAway,
+      onnxMargin, onnxTotal,
     },
     ensembleWeights
   );
 
-  // ---------- Ajustes específicos (QB, lesiones, clima) ----------
+  // --- Ajustes específicos ---
   const adjMargin =
     qbHome.expectedPointsDelta - qbAway.expectedPointsDelta +
-    injHome.totalPointsDelta - injAway.totalPointsDelta +
-    wMarginDelta;
-
+    injHome.totalPointsDelta - injAway.totalPointsDelta + wMarginDelta;
   const adjTotal =
     qbHome.expectedPointsDelta + qbAway.expectedPointsDelta +
-    injHome.totalPointsDelta + injAway.totalPointsDelta +
-    wTotalDelta;
+    injHome.totalPointsDelta + injAway.totalPointsDelta + wTotalDelta;
 
   const finalMargin = ensembleRaw.margin + adjMargin;
   const finalTotal = Math.max(20, ensembleRaw.total + adjTotal);
 
   const finalPred = predictionFromMarginTotal(finalMargin, finalTotal, 'ensemble+adjustments');
-
-  // ---------- Calibración ----------
   const calHome = applyCalibration(finalPred.homeWinProb, calibration);
 
-  // ---------- Monte Carlo ----------
-  const sigmaMargin = 13.5; // sd empírico de margen NFL (validado en backtesting)
-  const sigmaTotal = 10.5;
-  const rho = 0.15;
-
+  // --- Monte Carlo ---
   const simRaw = runMonteCarlo({
-    muMargin: finalMargin,
-    sigmaMargin,
-    muTotal: finalTotal,
-    sigmaTotal,
-    rhoMarginTotal: rho,
-    nSims,
-    seed,
+    muMargin: finalMargin, sigmaMargin: 13.5,
+    muTotal: finalTotal, sigmaTotal: 10.5,
+    rhoMarginTotal: 0.15, nSims, seed,
   });
 
-  // Sobrescribimos probabilidades con las calibradas si están disponibles
   const sim: SimulationResult = {
     ...simRaw,
-    homeWinProb: calHome.calibrated
-      ? calHome.prob
-      : simRaw.homeWinProb,
-    awayWinProb: calHome.calibrated
-      ? 1 - calHome.prob - simRaw.tieProb
-      : simRaw.awayWinProb,
+    homeWinProb: calHome.calibrated ? calHome.prob : simRaw.homeWinProb,
+    awayWinProb: calHome.calibrated ? 1 - calHome.prob - simRaw.tieProb : simRaw.awayWinProb,
   };
 
-  // ---------- Proyecciones individuales ----------
+  // --- Proyecciones individuales ---
   const projections: PlayerProjection[] = [];
   const homeTotal = Math.max(14, (finalTotal + finalMargin) / 2);
   const awayTotal = Math.max(14, (finalTotal - finalMargin) / 2);
-
   for (const p of homePlayers) {
     if (p.status === 'OUT' || p.status === 'DOUBTFUL') continue;
     if (p.position === 'OTHER' || p.position === 'K' || p.position === 'DEF') continue;
     projections.push(projectPlayer({
-      player: p,
-      teamTotalPoints: homeTotal,
+      player: p, teamTotalPoints: homeTotal,
       opponentDefPassEpa: -awayStats.passEpa,
       opponentDefRushEpa: -awayStats.rushEpa,
       seed: seed ^ 0x11,
@@ -265,23 +246,19 @@ export async function predictMatch(
     if (p.status === 'OUT' || p.status === 'DOUBTFUL') continue;
     if (p.position === 'OTHER' || p.position === 'K' || p.position === 'DEF') continue;
     projections.push(projectPlayer({
-      player: p,
-      teamTotalPoints: awayTotal,
+      player: p, teamTotalPoints: awayTotal,
       opponentDefPassEpa: -homeStats.passEpa,
       opponentDefRushEpa: -homeStats.rushEpa,
       seed: seed ^ 0x22,
     }));
   }
 
-  // ---------- Waterfall de factores ----------
   const factors: FactorContribution[] = buildFactorContributions({
-    baseMargin: ensembleRaw.margin,
-    baseTotal: ensembleRaw.total,
+    baseMargin: ensembleRaw.margin, baseTotal: ensembleRaw.total,
     eloMargin, effMargin, qbHome, qbAway, injHome, injAway,
     wMarginDelta, wTotalDelta,
   });
 
-  // ---------- Reliability ----------
   const reliability: ModelReliability = manifest
     ? { ...manifest.reliability, calibratedOn: manifest.trainedAt, season: manifest.reliability.season }
     : {
@@ -291,29 +268,23 @@ export async function predictMatch(
         calibratedOn: 'n/a', sampleSize: 0, season: 'n/a',
       };
 
-  // ---------- Data quality ----------
   const dataQuality = {
-    home: mergeMeta(homeStats.meta, isStale(homeStats.meta) ? { ...homeStats.meta, status: 'stale' } : homeStats.meta),
-    away: mergeMeta(awayStats.meta, isStale(awayStats.meta) ? { ...awayStats.meta, status: 'stale' } : awayStats.meta),
+    home: isStale(homeStats.meta) ? { ...homeStats.meta, status: 'stale' as const } : homeStats.meta,
+    away: isStale(awayStats.meta) ? { ...awayStats.meta, status: 'stale' as const } : awayStats.meta,
     weather: weather.meta,
   };
 
   return {
-    match,
-    teamModels: [eloPred, effPred, onnxMargin],
-    ensemble: finalPred,
-    simulation: sim,
-    factors,
-    playerProjections: projections,
-    reliability,
-    dataQuality,
-    generatedAt: new Date().toISOString(),
-    modelVersion,
-    seed,
+    match, teamModels: [eloPred, effPred, onnxMargin],
+    ensemble: finalPred, simulation: sim, factors,
+    playerProjections: projections, reliability, dataQuality,
+    generatedAt: new Date().toISOString(), modelVersion, seed,
   };
 }
 
-// ---------- Helpers ----------
+// ============================================================
+// Helpers
+// ============================================================
 
 function parseTeamStats(
   teamId: string,
@@ -332,46 +303,64 @@ function parseTeamStats(
     pacePlaysPerGame: 64, restDays: 7,
     meta: makeMeta('fallback', 'unknown'),
   };
-
   if (res.status === 'rejected') {
     notes.push(`Stats de ${label} no disponibles; se usan valores neutros.`);
     return manualOverride ? { ...defaults, ...manualOverride, meta: makeMeta('Manual', 'manual') } : defaults;
   }
-
-  const parsed = extractTeamStats(teamId, res.value.data, res.value.meta);
+  const parsed = statsFromFlat(res.value.data, teamId, res.value.meta);
   return manualOverride ? { ...parsed, ...manualOverride, meta: makeMeta('Manual', 'manual') } : parsed;
 }
 
-function extractTeamStats(teamId: string, raw: any, meta: DataMeta): TeamStats {
-  // ESPN team stats vienen en splits.categories; extraemos las más relevantes
-  const cats: any[] = raw?.splits?.categories ?? [];
-  const getStat = (name: string): number => {
-    for (const cat of cats) {
-      for (const s of cat.stats ?? []) {
-        if (s.name === name) return Number(s.value) || 0;
-      }
+function statsFromFlat(flat: Record<string, number>, teamId: string, meta: DataMeta): TeamStats {
+  const get = (...names: string[]): number => {
+    for (const n of names) {
+      const v = flat[n.toLowerCase()];
+      if (Number.isFinite(v)) return v;
     }
-    return 0;
+    return NaN;
   };
-  const games = getStat('gamesPlayed') || 1;
+  // gamesPlayed si no viene de ESPN lo inferimos desde la suma W+L
+  const w = get('wins', 'win'); const l = get('losses', 'loss'); const t = get('ties', 'tie');
+  let games = get('gamesplayed');
+  if (!Number.isFinite(games)) games = (Number.isFinite(w) ? w : 0) + (Number.isFinite(l) ? l : 0) + (Number.isFinite(t) ? t : 0);
+  if (!Number.isFinite(games) || games <= 0) games = 17;
+
+  const ppg = get('pointspergame', 'avgpointspergame', 'ppg');
+  const papg = get('pointsallowedpergame', 'avgpointsallowedpergame', 'papg');
+  const passYpg = get('netpassingyardspergame', 'passingyardspergame', 'passypg');
+  const rushYpg = get('rushingyardspergame', 'rushypg');
+  const third = get('thirddownconvpct', 'thirddownefficiency');
+  const rz = get('redzonetouchdownpct', 'redzonetd');
+  const to = get('turnovers', 'giveaways');
+  const plays = get('playspergame');
+  const sack = get('sacksallowedpergame');
+
+  const pointsFor = Number.isFinite(ppg) ? ppg * games : 0;
+  const pointsAgainst = Number.isFinite(papg) ? papg * games : 0;
+  const passYards = Number.isFinite(passYpg) ? passYpg * games : 0;
+  const rushYards = Number.isFinite(rushYpg) ? rushYpg * games : 0;
+  const ypp = get('yardsperplay');
+  const offenseYpp =
+    Number.isFinite(ypp) && ypp > 0
+      ? ypp
+      : (Number.isFinite(passYpg) && Number.isFinite(rushYpg))
+        ? (passYpg + rushYpg) / Math.max(1, Number.isFinite(plays) ? plays : 64)
+        : 5.5;
+
   return {
     teamId,
     gamesPlayed: games,
-    pointsFor: getStat('pointsPerGame') * games || getStat('pointsFor'),
-    pointsAgainst: getStat('pointsAllowed') || 0,
-    passYards: getStat('netPassingYards') || 0,
-    rushYards: getStat('rushingYards') || 0,
-    yardsPerPlay: getStat('yardsPerPlay') || 5.5,
-    epaPerPlay: 0, // ESPN no da EPA; vendrá del histórico nflverse si está
-    passEpa: 0, rushEpa: 0,
-    successRate: 0.45,
-    explosiveRate: 0.12,
-    thirdDownConv: getStat('thirdDownConvPct') || 0.40,
-    redZoneTdRate: getStat('redZoneTouchdownPct') || 0.55,
-    turnovers: getStat('turnovers') || 0,
-    sackRate: 0.065,
+    pointsFor, pointsAgainst,
+    passYards, rushYards,
+    yardsPerPlay: offenseYpp,
+    epaPerPlay: 0, passEpa: 0, rushEpa: 0,
+    successRate: 0.45, explosiveRate: 0.12,
+    thirdDownConv: Number.isFinite(third) ? third : 0.40,
+    redZoneTdRate: Number.isFinite(rz) ? rz : 0.55,
+    turnovers: Number.isFinite(to) ? to : 0,
+    sackRate: Number.isFinite(sack) && Number.isFinite(plays) ? sack / Math.max(1, plays) : 0.065,
     pressureRate: 0.25,
-    pacePlaysPerGame: getStat('playsPerGame') || 64,
+    pacePlaysPerGame: Number.isFinite(plays) ? plays : 64,
     restDays: 7,
     meta,
   };
@@ -379,38 +368,62 @@ function extractTeamStats(teamId: string, raw: any, meta: DataMeta): TeamStats {
 
 function parseRoster(
   teamId: string,
-  rosterRes: PromiseSettledResult<{ data: any; meta: DataMeta }>,
-  injuriesRes: PromiseSettledResult<{ data: any; meta: DataMeta }>
+  res: PromiseSettledResult<{ data: any; meta: DataMeta }>,
+  statusByPlayerId: Map<string, PlayerInfo['status']>
 ): PlayerInfo[] {
+  if (res.status === 'rejected') return [];
+  const raw = res.value.data;
+  const athletes = extractAthletes(raw); // robusto a todas las formas
   const out: PlayerInfo[] = [];
-  const statusByPlayerId = new Map<string, PlayerInfo['status']>();
-
-  if (injuriesRes.status === 'fulfilled') {
-    const groups: any[] = injuriesRes.value.data?.injuries ?? [];
-    for (const g of groups) {
-      for (const inj of g.injuries ?? []) {
-        const pid = inj.athlete?.id;
-        const st = mapInjuryStatus(inj.status);
-        if (pid) statusByPlayerId.set(pid, st);
-      }
-    }
-  }
-
-  if (rosterRes.status === 'rejected') return out;
-  const athletes: any[] = rosterRes.value.data?.athletes ?? [];
   for (const a of athletes) {
-    const position = mapPosition(a.position?.abbreviation);
+    const id = String(a.id ?? a.athlete?.id ?? '');
+    const name = a.fullName ?? a.displayName ?? a.athlete?.fullName ?? '';
+    const posAbbr = (a.position?.abbreviation ?? a.athlete?.position?.abbreviation ?? '').toUpperCase();
+    if (!id || !name) continue;
     out.push({
-      id: a.id,
-      name: a.fullName,
-      position,
+      id, name,
+      position: mapPosition(posAbbr),
       teamId,
-      status: statusByPlayerId.get(a.id) ?? 'ACTIVE',
-      stats: {},
-      meta: rosterRes.value.meta,
+      status: statusByPlayerId.get(id) ?? 'ACTIVE',
+      stats: extractPlayerStats(a),
+      meta: res.value.meta,
     });
   }
   return out;
+}
+
+function extractPlayerStats(a: any): PlayerInfo['stats'] {
+  const stats: PlayerInfo['stats'] = {};
+  const cats = a?.statistics?.splits?.categories ?? [];
+  const get = (n: string): number | undefined => {
+    for (const c of cats) for (const s of c.stats ?? []) {
+      if (s.name === n) { const v = Number(s.value); return Number.isFinite(v) ? v : undefined; }
+    }
+    return undefined;
+  };
+  const att = get('passingAttempts') ?? get('attempts');
+  const passY = get('passingYards');
+  const passTd = get('passingTouchdowns');
+  const ints = get('interceptions');
+  const rushA = get('rushingAttempts') ?? get('carries');
+  const rushY = get('rushingYards');
+  const rushTd = get('rushingTouchdowns');
+  const tgt = get('receivingTargets') ?? get('targets');
+  const rec = get('receptions');
+  const recY = get('receivingYards');
+  const recTd = get('receivingTouchdowns');
+  if (att !== undefined) stats.passAttempts = att;
+  if (passY !== undefined) stats.passYards = passY;
+  if (passTd !== undefined) stats.passTds = passTd;
+  if (ints !== undefined) stats.interceptions = ints;
+  if (rushA !== undefined) stats.rushAttempts = rushA;
+  if (rushY !== undefined) stats.rushYards = rushY;
+  if (rushTd !== undefined) stats.rushTds = rushTd;
+  if (tgt !== undefined) stats.targets = tgt;
+  if (rec !== undefined) stats.receptions = rec;
+  if (recY !== undefined) stats.recYards = recY;
+  if (recTd !== undefined) stats.recTds = recTd;
+  return stats;
 }
 
 function mapPosition(abbr?: string): PlayerInfo['position'] {
@@ -433,15 +446,10 @@ function mapInjuryStatus(s?: string): PlayerInfo['status'] {
   return 'ACTIVE';
 }
 
-function applyPlayerManualAdjustments(
-  players: PlayerInfo[],
-  manual?: PlayerInfo[]
-): PlayerInfo[] {
+function applyPlayerManualAdjustments(players: PlayerInfo[], manual?: PlayerInfo[]): PlayerInfo[] {
   if (!manual || manual.length === 0) return players;
   const map = new Map(players.map((p) => [p.id, p]));
-  for (const m of manual) {
-    map.set(m.id, { ...m, meta: makeMeta('Manual', 'manual') });
-  }
+  for (const m of manual) map.set(m.id, { ...m, meta: makeMeta('Manual', 'manual') });
   return [...map.values()];
 }
 
@@ -454,42 +462,27 @@ function buildFeatureVector(args: {
   restHome: number; restAway: number;
 }): Record<string, number> {
   const a = args;
+  const hg = Math.max(1, a.homeStats.gamesPlayed);
+  const ag = Math.max(1, a.awayStats.gamesPlayed);
   return {
     elo_diff: a.eloHome - a.eloAway,
-    elo_home: a.eloHome,
-    elo_away: a.eloAway,
-    home_epa: a.homeStats.epaPerPlay,
-    away_epa: a.awayStats.epaPerPlay,
-    home_success: a.homeStats.successRate,
-    away_success: a.awayStats.successRate,
-    home_pass_epa: a.homeStats.passEpa,
-    away_pass_epa: a.awayStats.passEpa,
-    home_rush_epa: a.homeStats.rushEpa,
-    away_rush_epa: a.awayStats.rushEpa,
-    home_ypa: a.homeStats.yardsPerPlay,
-    away_ypa: a.awayStats.yardsPerPlay,
-    home_ppg: a.homeStats.pointsFor / Math.max(1, a.homeStats.gamesPlayed),
-    away_ppg: a.awayStats.pointsFor / Math.max(1, a.awayStats.gamesPlayed),
-    home_papg: a.homeStats.pointsAgainst / Math.max(1, a.homeStats.gamesPlayed),
-    away_papg: a.awayStats.pointsAgainst / Math.max(1, a.awayStats.gamesPlayed),
-    home_third_down: a.homeStats.thirdDownConv,
-    away_third_down: a.awayStats.thirdDownConv,
-    home_rz: a.homeStats.redZoneTdRate,
-    away_rz: a.awayStats.redZoneTdRate,
-    home_sack_rate: a.homeStats.sackRate,
-    away_sack_rate: a.awayStats.sackRate,
-    home_rest: a.restHome,
-    away_rest: a.restAway,
-    weather_temp: a.weather.temperatureC,
-    weather_wind: a.weather.windSpeedKph,
-    weather_gust: a.weather.windGustKph,
-    weather_precip: a.weather.precipitationMm,
-    is_dome: a.weather.isDome ? 1 : 0,
-    altitude: a.altitudeM,
-    qb_home_delta: a.qbHomeDelta,
-    qb_away_delta: a.qbAwayDelta,
-    injury_home_delta: a.injHomeDelta,
-    injury_away_delta: a.injAwayDelta,
+    elo_home: a.eloHome, elo_away: a.eloAway,
+    home_epa: a.homeStats.epaPerPlay, away_epa: a.awayStats.epaPerPlay,
+    home_success: a.homeStats.successRate, away_success: a.awayStats.successRate,
+    home_pass_epa: a.homeStats.passEpa, away_pass_epa: a.awayStats.passEpa,
+    home_rush_epa: a.homeStats.rushEpa, away_rush_epa: a.awayStats.rushEpa,
+    home_ypa: a.homeStats.yardsPerPlay, away_ypa: a.awayStats.yardsPerPlay,
+    home_ppg: a.homeStats.pointsFor / hg, away_ppg: a.awayStats.pointsFor / ag,
+    home_papg: a.homeStats.pointsAgainst / hg, away_papg: a.awayStats.pointsAgainst / ag,
+    home_third_down: a.homeStats.thirdDownConv, away_third_down: a.awayStats.thirdDownConv,
+    home_rz: a.homeStats.redZoneTdRate, away_rz: a.awayStats.redZoneTdRate,
+    home_sack_rate: a.homeStats.sackRate, away_sack_rate: a.awayStats.sackRate,
+    home_rest: a.restHome, away_rest: a.restAway,
+    weather_temp: a.weather.temperatureC, weather_wind: a.weather.windSpeedKph,
+    weather_gust: a.weather.windGustKph, weather_precip: a.weather.precipitationMm,
+    is_dome: a.weather.isDome ? 1 : 0, altitude: a.altitudeM,
+    qb_home_delta: a.qbHomeDelta, qb_away_delta: a.qbAwayDelta,
+    injury_home_delta: a.injHomeDelta, injury_away_delta: a.injAwayDelta,
   };
 }
 
@@ -506,7 +499,7 @@ function buildFactorContributions(args: {
   const base = a.baseMargin;
   return [
     { factor: 'Elo', delta: a.eloMargin - base, target: 'margin' },
-    { factor: 'Eficiencia ofensiva/defensiva', delta: a.effMargin - base, target: 'margin' },
+    { factor: 'Eficiencia', delta: a.effMargin - base, target: 'margin' },
     { factor: 'QB local', delta: a.qbHome.expectedPointsDelta, target: 'margin' },
     { factor: 'QB visitante', delta: -a.qbAway.expectedPointsDelta, target: 'margin' },
     { factor: 'Lesiones local', delta: a.injHome.totalPointsDelta, target: 'margin' },
@@ -514,8 +507,4 @@ function buildFactorContributions(args: {
     { factor: 'Localía/descanso/clima (margen)', delta: a.wMarginDelta, target: 'margin' },
     { factor: 'Clima (total)', delta: a.wTotalDelta, target: 'total' },
   ];
-}
-
-function mergeMeta(a: DataMeta, b: DataMeta): DataMeta {
-  return b.updatedAt > a.updatedAt ? b : a;
 }
