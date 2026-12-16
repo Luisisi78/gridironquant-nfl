@@ -46,29 +46,61 @@ export interface OnnxModelManifest {
 }
 
 let cachedManifest: OnnxModelManifest | null = null;
-const sessions = new Map<string, ort.InferenceSession>();
+let manifestPromise: Promise<OnnxModelManifest | null> | null = null;
+// Promesa de creación por archivo: deduplica InferenceSession.create
+// concurrentes (antes cada llamada simultánea creaba su propia sesión).
+const sessionPromises = new Map<string, Promise<ort.InferenceSession>>();
+// Cola de ejecución por archivo. session.run() de ONNX Runtime Web NO es
+// reentrante: dos run() simultáneos sobre la misma sesión lanzan
+// "Error: Session already started". Como las sesiones se comparten entre
+// predicciones (reentrar a la pantalla, What-If mientras corre el análisis
+// inicial), cada sesión ejecuta un run() a la vez y el resto espera en cola.
+const runQueues = new Map<string, Promise<unknown>>();
 
 export async function loadManifest(): Promise<OnnxModelManifest | null> {
   if (cachedManifest) return cachedManifest;
-  try {
-    const res = await fetch('/models/manifest.json');
-    if (!res.ok) return null;
-    cachedManifest = (await res.json()) as OnnxModelManifest;
-    return cachedManifest;
-  } catch {
-    return null;
+  if (!manifestPromise) {
+    manifestPromise = (async () => {
+      try {
+        const res = await fetch('/models/manifest.json');
+        if (!res.ok) return null;
+        cachedManifest = (await res.json()) as OnnxModelManifest;
+        return cachedManifest;
+      } catch {
+        return null;
+      } finally {
+        manifestPromise = null;
+      }
+    })();
   }
+  return manifestPromise;
 }
 
-async function getSession(modelFile: string): Promise<ort.InferenceSession> {
-  const existing = sessions.get(modelFile);
-  if (existing) return existing;
-  const session = await ort.InferenceSession.create(`/models/${modelFile}`, {
-    executionProviders: ['wasm'],
-    graphOptimizationLevel: 'all',
-  });
-  sessions.set(modelFile, session);
-  return session;
+function getSession(modelFile: string): Promise<ort.InferenceSession> {
+  let pending = sessionPromises.get(modelFile);
+  if (!pending) {
+    pending = ort.InferenceSession.create(`/models/${modelFile}`, {
+      executionProviders: ['wasm'],
+      graphOptimizationLevel: 'all',
+    });
+    sessionPromises.set(modelFile, pending);
+    // Si la creación falla, no cachear el rechazo: el próximo intento reintenta.
+    pending.catch(() => {
+      if (sessionPromises.get(modelFile) === pending) {
+        sessionPromises.delete(modelFile);
+      }
+    });
+  }
+  return pending;
+}
+
+/** Ejecuta `task` en serie respecto a otras tareas del mismo modelo. */
+function enqueueRun<T>(modelFile: string, task: () => Promise<T>): Promise<T> {
+  const previous = runQueues.get(modelFile) ?? Promise.resolve();
+  const result = previous.then(task, task);
+  // La cola nunca debe quedar rechazada para la siguiente tarea.
+  runQueues.set(modelFile, result.catch(() => undefined));
+  return result;
 }
 
 /** Estandariza un vector de features con el scaler del manifest. */
@@ -106,18 +138,35 @@ export async function runModel(
   const spec = (manifest.models as Record<string, any>)[manifestKey]
     ?? (manifest.models as Record<string, any>)[key];
   if (!spec) throw new Error(`Modelo ${key} no está en manifest.json`);
-  const session = await getSession(spec.file);
   // Los pipelines de sklearn ya traen su StandardScaler dentro del ONNX
   // (y XGBoost/LightGBM se entrenaron con valores crudos), así que se
   // alimentan los valores crudos. Estandarizar aquí sería doble escala.
   const input = new Float32Array(spec.features.map((name: string) => features[name] ?? 0));
 
-  const tensor = new ort.Tensor('float32', input, [1, input.length]);
-  const feeds: Record<string, ort.Tensor> = { [spec.inputName]: tensor };
-  const output = await session.run(feeds);
-  const out = output[spec.outputName];
-  const data = out.data as Float32Array;
-  return { value: data[0], modelVersion: manifest.version };
+  const runOnce = async (): Promise<number> => {
+    const session = await getSession(spec.file);
+    const tensor = new ort.Tensor('float32', input, [1, input.length]);
+    const feeds: Record<string, ort.Tensor> = { [spec.inputName]: tensor };
+    const output = await session.run(feeds);
+    const out = output[spec.outputName];
+    const data = out.data as Float32Array;
+    return data[0];
+  };
+
+  // Serializado por sesión: nunca dos run() a la vez sobre el mismo modelo.
+  const value = await enqueueRun(spec.file, async () => {
+    try {
+      return await runOnce();
+    } catch (e) {
+      // Sesión en mal estado (p. ej. un run anterior interrumpido dejó el
+      // runtime marcado como "already started"): se descarta y se reintenta
+      // una vez con sesión fresca antes de declarar el fallo.
+      if (!/already started/i.test(String(e))) throw e;
+      sessionPromises.delete(spec.file);
+      return runOnce();
+    }
+  });
+  return { value, modelVersion: manifest.version };
 }
 
 export async function runAllModels(
@@ -146,6 +195,11 @@ export async function runAllModels(
 
 /** Limpia sesiones ONNX cacheadas (útil en tests o cambios de versión). */
 export function disposeOnnxSessions(): void {
-  sessions.clear();
+  for (const pending of sessionPromises.values()) {
+    pending.then((s) => s.release?.()).catch(() => undefined);
+  }
+  sessionPromises.clear();
+  runQueues.clear();
   cachedManifest = null;
+  manifestPromise = null;
 }
