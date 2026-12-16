@@ -46,35 +46,49 @@ def build_team_dataset(seasons: List[int]) -> pd.DataFrame:
     if team_stats.empty:
         raise SystemExit("No hay team_stats; ejecuta download_nflverse primero.")
 
-    # Normalizamos nombres de columnas a los que espera `features.py`
+    # Normalizamos a las columnas que espera `features.py`.
+    # OJO: stats_team_week de nflverse NO trae marcadores ni EPA agregado;
+    # los marcadores salen de schedules (games.csv) y el EPA por jugada se
+    # deriva de passing_epa/rushing_epa entre jugadas.
     ts = team_stats.copy()
-    ts["team"] = ts.get("team", ts.get("team_id"))
     ts["week"] = ts["week"].astype(int)
     ts["season"] = ts["season"].astype(int)
-    if "opponent_score" not in ts.columns and "opponent_team_score" in ts.columns:
-        ts["opponent_score"] = ts["opponent_team_score"]
-    if "team_score" not in ts.columns and "team_score" not in ts:
-        # nflverse stats_team usa `points` o `team_score`
-        ts["team_score"] = ts.get("team_score", ts.get("points", 0))
 
-    # Mapeo a nombres estándar usados por features.py
-    rename = {
-        "off_epa": "off_epa",
-        "def_epa": "def_epa",
-        "off_pass_epa": "off_pass_epa",
-        "off_rush_epa": "off_rush_epa",
-        "off_success": "off_success",
-        "off_explosive": "off_explosive",
-        "off_ypp": "off_ypp",
-        "off_third_pct": "off_third_pct",
-        "off_rz_td": "off_rz_td",
-        "off_turnovers": "off_turnovers",
-        "off_sack_rate": "off_sack_rate",
-        "def_pressure_rate": "def_pressure_rate",
-        "plays": "plays",
-    }
-    for src, dst in rename.items():
-        if src not in ts.columns and dst not in ts.columns:
+    def _col(name: str) -> pd.Series:
+        return ts[name].fillna(0) if name in ts.columns else pd.Series(0.0, index=ts.index)
+
+    # Marcadores desde schedules, una fila por equipo-partido
+    home = sched[["game_id", "home_team", "home_score", "away_score"]].rename(
+        columns={"home_team": "team", "home_score": "team_score", "away_score": "opponent_score"})
+    away = sched[["game_id", "away_team", "away_score", "home_score"]].rename(
+        columns={"away_team": "team", "away_score": "team_score", "home_score": "opponent_score"})
+    scores = pd.concat([home, away], ignore_index=True)
+    ts = ts.merge(scores, on=["game_id", "team"], how="left")
+
+    # Jugadas y EPA por jugada (ofensivo)
+    dropbacks = _col("attempts") + _col("sacks_suffered")
+    ts["plays"] = dropbacks + _col("carries")
+    safe_plays = ts["plays"].replace(0, pd.NA)
+    ts["off_epa"] = ((_col("passing_epa") + _col("rushing_epa")) / safe_plays).fillna(0.0)
+    ts["off_pass_epa"] = (_col("passing_epa") / dropbacks.replace(0, pd.NA)).fillna(0.0)
+    ts["off_rush_epa"] = (_col("rushing_epa") / _col("carries").replace(0, pd.NA)).fillna(0.0)
+    ts["off_ypp"] = ((_col("passing_yards") + _col("rushing_yards")) / safe_plays).fillna(0.0)
+    ts["off_turnovers"] = (_col("passing_interceptions") + _col("rushing_fumbles_lost")
+                           + _col("sack_fumbles_lost") + _col("receiving_fumbles_lost"))
+    ts["off_sack_rate"] = (_col("sacks_suffered") / dropbacks.replace(0, pd.NA)).fillna(0.0)
+
+    # Defensivo: EPA y presión del rival en el mismo partido
+    opp = ts[["game_id", "team", "off_epa", "off_sack_rate"]].rename(
+        columns={"team": "opponent_team", "off_epa": "def_epa",
+                 "off_sack_rate": "def_pressure_rate"})
+    ts = ts.merge(opp, on=["game_id", "opponent_team"], how="left")
+    ts["def_epa"] = ts["def_epa"].fillna(0.0)
+    ts["def_pressure_rate"] = ts["def_pressure_rate"].fillna(0.0)
+
+    # Columnas que stats_team no trae: features.py usa defaults si faltan,
+    # pero las dejamos en 0.0 para que el rolling no truene.
+    for dst in ("off_success", "off_explosive", "off_third_pct", "off_rz_td"):
+        if dst not in ts.columns:
             ts[dst] = 0.0
 
     master = build_features(sched, ts)
