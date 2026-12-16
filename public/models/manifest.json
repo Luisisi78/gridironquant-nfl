@@ -1,0 +1,174 @@
+{
+  "version": "v1-202612161823",
+  "trainedAt": "2026-12-16T18:23:03.299118+00:00",
+  "models": {
+    "home_score": {
+      "file": "home_score.onnx",
+      "inputName": "float_input",
+      "outputName": "variable",
+      "features": [
+        "diff_elo",
+        "diff_L4_ppg",
+        "diff_L4_papg",
+        "diff_L4_epa_per_play",
+        "diff_L4_def_epa_per_play",
+        "diff_L4_pass_epa",
+        "diff_L4_rush_epa",
+        "diff_L4_success_rate",
+        "diff_L4_yards_per_play",
+        "diff_L4_third_down",
+        "diff_L4_red_zone_td",
+        "diff_L4_turnovers",
+        "diff_L4_sack_rate",
+        "diff_L4_pace",
+        "home_rest_days",
+        "away_rest_days"
+      ],
+      "model_type": "elastic_net",
+      "val_mae": null,
+      "val_rmse": null
+    },
+    "away_score": {
+      "file": "away_score.onnx",
+      "inputName": "float_input",
+      "outputName": "variable",
+      "features": [
+        "diff_elo",
+        "diff_L4_ppg",
+        "diff_L4_papg",
+        "diff_L4_epa_per_play",
+        "diff_L4_def_epa_per_play",
+        "diff_L4_pass_epa",
+        "diff_L4_rush_epa",
+        "diff_L4_success_rate",
+        "diff_L4_yards_per_play",
+        "diff_L4_third_down",
+        "diff_L4_red_zone_td",
+        "diff_L4_turnovers",
+        "diff_L4_sack_rate",
+        "diff_L4_pace",
+        "home_rest_days",
+        "away_rest_days"
+      ],
+      "model_type": "elastic_net",
+      "val_mae": null,
+      "val_rmse": null
+    },
+    "margin": {
+      "file": "margin.onnx",
+      "inputName": "float_input",
+      "outputName": "variable",
+      "features": [
+        "diff_elo",
+        "diff_L4_ppg",
+        "diff_L4_papg",
+        "diff_L4_epa_per_play",
+        "diff_L4_def_epa_per_play",
+        "diff_L4_pass_epa",
+        "diff_L4_rush_epa",
+        "diff_L4_success_rate",
+        "diff_L4_yards_per_play",
+        "diff_L4_third_down",
+        "diff_L4_red_zone_td",
+        "diff_L4_turnovers",
+        "diff_L4_sack_rate",
+        "diff_L4_pace",
+        "home_rest_days",
+        "away_rest_days"
+      ],
+      "model_type": "elastic_net",
+      "val_mae": 10.71798324584961,
+      "val_rmse": 13.820603370666504
+    },
+    "total": {
+      "file": "total.onnx",
+      "inputName": "float_input",
+      "outputName": "variable",
+      "features": [
+        "diff_elo",
+        "diff_L4_ppg",
+        "diff_L4_papg",
+        "diff_L4_epa_per_play",
+        "diff_L4_def_epa_per_play",
+        "diff_L4_pass_epa",
+        "diff_L4_rush_epa",
+        "diff_L4_success_rate",
+        "diff_L4_yards_per_play",
+        "diff_L4_third_down",
+        "diff_L4_red_zone_td",
+        "diff_L4_turnovers",
+        "diff_L4_sack_rate",
+        "diff_L4_pace",
+        "home_rest_days",
+        "away_rest_days"
+      ],
+      "model_type": "elastic_net",
+      "val_mae": 11.171989440917969,
+      "val_rmse": 13.947837829589844
+    }
+  },
+  "scaler": {
+    "means": {
+      "diff_elo": 1.445915311322829,
+      "diff_L4_ppg": -0.19942913874410526,
+      "diff_L4_papg": 0.1908041697691735,
+      "diff_L4_epa_per_play": 0.0023690851928359546,
+      "diff_L4_def_epa_per_play": -0.0007686152815366416,
+      "diff_L4_pass_epa": 0.0006649723419157431,
+      "diff_L4_rush_epa": 0.0032134381477452066,
+      "diff_L4_success_rate": 0.0,
+      "diff_L4_yards_per_play": 0.010526845894176453,
+      "diff_L4_third_down": 0.0,
+      "diff_L4_red_zone_td": 0.0,
+      "diff_L4_turnovers": 0.01166542566393646,
+      "diff_L4_sack_rate": 0.00029389036474882814,
+      "diff_L4_pace": -0.19024571854058078,
+      "home_rest_days": 7.0,
+      "away_rest_days": 7.0
+    },
+    "stds": {
+      "diff_elo": 155.48242005488024,
+      "diff_L4_ppg": 8.461393830157032,
+      "diff_L4_papg": 7.606892787622747,
+      "diff_L4_epa_per_play": 0.1430793198445008,
+      "diff_L4_def_epa_per_play": 0.12988372270909873,
+      "diff_L4_pass_epa": 0.22177573962127795,
+      "diff_L4_rush_epa": 0.13862236706449038,
+      "diff_L4_success_rate": 1.0,
+      "diff_L4_yards_per_play": 0.9254845835228666,
+      "diff_L4_third_down": 1.0,
+      "diff_L4_red_zone_td": 1.0,
+      "diff_L4_turnovers": 0.8720860297587216,
+      "diff_L4_sack_rate": 0.04028521202099792,
+      "diff_L4_pace": 7.114324855264492,
+      "home_rest_days": 1.0,
+      "away_rest_days": 1.0
+    }
+  },
+  "ensemble_weights": {
+    "elo": 0.45908370638700696,
+    "efficiency": 0.0,
+    "onnx_homePoints": 0.13522907340324825,
+    "onnx_awayPoints": 0.13522907340324825,
+    "onnx_margin": 0.13522907340324825,
+    "onnx_total": 0.13522907340324825
+  },
+  "reliability": {
+    "brierScore": 0.2252484418224326,
+    "logLoss": 0.6428358815608972,
+    "ece": 0.051304575234496864,
+    "maeHomePoints": 7.477064550453319,
+    "maeAwayPoints": 7.256112366812707,
+    "maeMargin": 10.196318596894024,
+    "maeTotal": 10.138147011972507,
+    "sampleSize": 815,
+    "season": "2022-2024",
+    "calibration": {
+      "method": "platt",
+      "platt": {
+        "a": 1.0633175111120428,
+        "b": 0.17427125505496105
+      }
+    }
+  }
+}
