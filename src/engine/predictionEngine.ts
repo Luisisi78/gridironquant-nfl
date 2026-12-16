@@ -19,6 +19,7 @@ import { runAllModels, loadManifest, OnnxModelManifest } from './onnxRunner';
 import { combineEnsemble, predictionFromMarginTotal } from './ensemble';
 import { evaluateQbImpact } from './quarterback';
 import { evaluateInjuryImpact } from './injuries';
+import { parseInjuryStatuses, availability } from './injuryStatus';
 import { weatherMarginDelta, weatherTotalDelta, ZERO_WEATHER_COEFS } from './weather';
 import { runMonteCarlo } from './monteCarlo';
 import { projectPlayer } from './playerProjection';
@@ -67,15 +68,17 @@ export async function predictMatch(
   const awayStats = parseTeamStats(match.away.id, awayStatsRes, manual.awayStats, notes, 'away');
 
   // --- Jugadores ---
-  const statusByPlayerId = new Map<string, PlayerInfo['status']>();
+  // ESPN /injuries no trae athlete.id: el id va en links/headshot
+  // (ver injuryStatus.ts). Sin esto todos figuraban ACTIVE.
+  let statusByPlayerId = new Map<string, PlayerInfo['status']>();
   if (injuriesRes.status === 'fulfilled') {
-    for (const g of injuriesRes.value.data?.injuries ?? []) {
-      for (const inj of g.injuries ?? []) {
-        const pid = inj.athlete?.id;
-        const st = mapInjuryStatus(inj.status);
-        if (pid) statusByPlayerId.set(pid, st);
-      }
+    const parsed = parseInjuryStatuses(injuriesRes.value.data);
+    statusByPlayerId = parsed.statusByPlayerId;
+    if (parsed.total === 0 || parsed.matched === 0) {
+      notes.push('Lesiones: ESPN respondió sin registros cruzables; no se asume que todos juegan, el ajuste queda en 0 por falta de datos.');
     }
+  } else {
+    notes.push('Lesiones no disponibles (falló ESPN): sin ajuste por bajas; no se asume plantel completo.');
   }
   const homePlayers = applyPlayerManualAdjustments(
     parseRoster(match.home.id, homeRosterRes, statusByPlayerId), manual.homePlayers
@@ -138,10 +141,26 @@ export async function predictMatch(
   const effAway = netEfficiencyPoints({ team: awayStats, opponent: homeStats, isHome: false });
 
   // --- QB, lesiones, clima ---
-  const qbHome = evaluateQbImpact(homePlayers, manual.qbOverride?.homeQbId);
-  const qbAway = evaluateQbImpact(awayPlayers, manual.qbOverride?.awayQbId);
+  const qbHome = evaluateQbImpact(
+    homePlayers, manual.qbOverride?.homeQbId, lastStarterName(historyGames, homeAbbr, matchDay));
+  const qbAway = evaluateQbImpact(
+    awayPlayers, manual.qbOverride?.awayQbId, lastStarterName(historyGames, awayAbbr, matchDay));
   const injHome = evaluateInjuryImpact(homePlayers, match.home.id, homeStats.epaPerPlay);
   const injAway = evaluateInjuryImpact(awayPlayers, match.away.id, awayStats.epaPerPlay);
+  for (const [label, inj, qb] of [
+    [match.home.abbreviation, injHome, qbHome],
+    [match.away.abbreviation, injAway, qbAway],
+  ] as const) {
+    const bajas = inj.affectedPlayers
+      .map((a) => `${a.name} (${a.position}, ${a.status})`).join(', ');
+    if (bajas) {
+      notes.push(
+        `Bajas ${label}: ${bajas}. Ajuste equipo ${inj.totalPointsDelta.toFixed(2)} pts` +
+        (qb.expectedPointsDelta !== 0
+          ? `; QB titular fuera: ${qb.expectedPointsDelta.toFixed(2)} pts al margen (el total ya va por ridge replacement).`
+          : '.'));
+    }
+  }
 
   const weatherCoefs = ZERO_WEATHER_COEFS;
   const weatherIn = {
@@ -295,26 +314,29 @@ export async function predictMatch(
   const projections: PlayerProjection[] = [];
   const homeTotal = Math.max(14, (finalTotal + finalMargin) / 2);
   const awayTotal = Math.max(14, (finalTotal - finalMargin) / 2);
-  for (const p of homePlayers) {
-    if (p.status === 'OUT' || p.status === 'DOUBTFUL') continue;
-    if (p.position === 'OTHER' || p.position === 'K' || p.position === 'DEF') continue;
-    projections.push(projectPlayer({
-      player: p, teamTotalPoints: homeTotal,
-      opponentDefPassEpa: -awayStats.passEpa,
-      opponentDefRushEpa: -awayStats.rushEpa,
-      seed: seed ^ 0x11,
-    }));
-  }
-  for (const p of awayPlayers) {
-    if (p.status === 'OUT' || p.status === 'DOUBTFUL') continue;
-    if (p.position === 'OTHER' || p.position === 'K' || p.position === 'DEF') continue;
-    projections.push(projectPlayer({
-      player: p, teamTotalPoints: awayTotal,
-      opponentDefPassEpa: -homeStats.passEpa,
-      opponentDefRushEpa: -homeStats.rushEpa,
-      seed: seed ^ 0x22,
-    }));
-  }
+  // OUT/IR/Suspensión: fuera de proyecciones y su volumen se redistribuye.
+  // Doubtful/Questionable: proyección ponderada por disponibilidad.
+  // QB: solo se proyecta el titular probable (o su reemplazo si está fuera).
+  const projectTeam = (
+    players: PlayerInfo[], inj: typeof injHome, qbId: string,
+    teamTotal: number, opp: TeamStats, seedXor: number
+  ) => {
+    for (const p of players) {
+      if (availability(p.status) <= 0) continue;
+      if (p.position === 'OTHER' || p.position === 'K' || p.position === 'DEF') continue;
+      if (p.position === 'QB' && qbId && p.id !== qbId) continue;
+      projections.push(projectPlayer({
+        player: p, teamTotalPoints: teamTotal,
+        opponentDefPassEpa: -opp.passEpa,
+        opponentDefRushEpa: -opp.rushEpa,
+        seed: seed ^ seedXor,
+        volumeMultiplier: inj.volumeMultipliers[p.id] ?? 1,
+        availability: availability(p.status),
+      }));
+    }
+  };
+  projectTeam(homePlayers, injHome, qbHome.qbId, homeTotal, awayStats, 0x11);
+  projectTeam(awayPlayers, injAway, qbAway.qbId, awayTotal, homeStats, 0x22);
 
   const factors: FactorContribution[] = buildFactorContributions({
     baseMargin: ensembleRaw.margin, baseTotal: ensembleRaw.total,
@@ -535,12 +557,19 @@ function mapPosition(abbr?: string): PlayerInfo['position'] {
   }
 }
 
-function mapInjuryStatus(s?: string): PlayerInfo['status'] {
-  const up = (s ?? '').toUpperCase();
-  if (up.includes('OUT')) return 'OUT';
-  if (up.includes('DOUBT')) return 'DOUBTFUL';
-  if (up.includes('QUEST') || up.includes('DAY')) return 'QUESTIONABLE';
-  return 'ACTIVE';
+function lastStarterName(
+  games: NflverseGame[], team: string, beforeDate: string
+): string | null {
+  const past = games
+    .filter((g) => g.homeScore !== null && g.gameday < beforeDate &&
+      (g.homeTeam === team || g.awayTeam === team))
+    .sort((a, b) => a.gameday.localeCompare(b.gameday));
+  for (let i = past.length - 1; i >= 0; i--) {
+    const g = past[i];
+    const name = g.homeTeam === team ? g.homeQbName : g.awayQbName;
+    if (name) return name;
+  }
+  return null;
 }
 
 function applyPlayerManualAdjustments(players: PlayerInfo[], manual?: PlayerInfo[]): PlayerInfo[] {

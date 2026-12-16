@@ -11,6 +11,7 @@
  */
 
 import { PlayerInfo } from '../types';
+import { availability } from './injuryStatus';
 
 const LEAGUE_EPA_PER_DROPBACK = 0.05;
 const LEAGUE_PASSER_RATING = 90;
@@ -56,9 +57,19 @@ export function pickStarter(
   return pool.sort((a, b) => (b.stats.passAttempts ?? 0) - (a.stats.passAttempts ?? 0))[0];
 }
 
+/**
+ * Delta previo (puntos) cuando el QB titular está fuera y no hay stats
+ * reales para comparar titular vs suplente (el roster de ESPN no trae
+ * stats por jugador). Supuesto declarado: un QB reemplazo típico cuesta
+ * ~3 puntos de margen. El total ya lo captura el ridge en modo
+ * replacement; este delta solo se suma al margen.
+ */
+export const QB_ABSENT_PRIOR_DELTA = -3.0;
+
 export function evaluateQbImpact(
   players: PlayerInfo[],
-  overrideStartId?: string
+  overrideStartId?: string,
+  nominalQbName?: string | null
 ): QbImpact {
   const notes: string[] = [];
   const starter = pickStarter(players, overrideStartId);
@@ -73,29 +84,53 @@ export function evaluateQbImpact(
 
   // QB1 "referencia" del equipo: el que más intentos tiene
   const allQbs = players.filter((p) => p.position === 'QB');
-  const nominalQb1 = [...allQbs].sort(
-    (a, b) => (b.stats.passAttempts ?? 0) - (a.stats.passAttempts ?? 0)
-  )[0];
+  const norm = (x: string) => x.toLowerCase().replace(/[^a-z]/g, '');
+  const nominalQb1 =
+    (nominalQbName
+      ? allQbs.find((q) => norm(q.name) === norm(nominalQbName))
+      : undefined) ??
+    [...allQbs].sort(
+      (a, b) => (b.stats.passAttempts ?? 0) - (a.stats.passAttempts ?? 0)
+    )[0];
 
   const starterEpa = qbEpa(starter);
   const starterAtt = starter.stats.passAttempts ?? 0;
   const starterAdj = shrinkage(starterEpa, starterAtt);
 
-  const starterAbsent = starter.status === 'OUT' || starter.status === 'DOUBTFUL';
+  const nominalAbsent =
+    !!nominalQb1 && availability(nominalQb1.status) < 1 && starter.id !== nominalQb1.id;
+  const starterAbsent = nominalAbsent ||
+    starter.status === 'OUT' || starter.status === 'DOUBTFUL';
   const isNominal1 = nominalQb1 && starter.id === nominalQb1.id;
 
   let delta = 0;
   let sampleQuality: QbImpact['sampleQuality'] = 'real';
 
-  if (!isNominal1 && nominalQb1 && starterAbsent) {
+  if (!isNominal1 && nominalQb1 && nominalAbsent) {
     // Comparar QB2 vs QB1 nominal
     const qb1Epa = qbEpa(nominalQb1);
     const qb1Att = nominalQb1.stats.passAttempts ?? 0;
     const qb1Adj = shrinkage(qb1Epa, qb1Att);
 
-    delta = (starterAdj - qb1Adj) * EXPECTED_DROPBACKS;
+    const hasRealStats =
+      nominalQb1.stats.passerRating !== undefined ||
+      nominalQb1.stats.epaPerDropback !== undefined ||
+      starter.stats.passerRating !== undefined ||
+      starter.stats.epaPerDropback !== undefined;
+    delta = hasRealStats
+      ? (starterAdj - qb1Adj) * EXPECTED_DROPBACKS * (1 - availability(nominalQb1.status))
+      : QB_ABSENT_PRIOR_DELTA * (1 - availability(nominalQb1.status));
+    if (!hasRealStats) {
+      sampleQuality = 'imputed';
+      notes.push(
+        `Sin stats de QB en ESPN: delta previo de ${QB_ABSENT_PRIOR_DELTA} puntos ` +
+        `ponderado por disponibilidad de ${nominalQb1.name} (${nominalQb1.status}).`
+      );
+    }
     notes.push(
-      `Titular ausente (${nominalQb1.name}); impacto calculado con EPA real del suplente (${starter.name}).`
+      hasRealStats
+        ? `Titular ausente (${nominalQb1.name}); impacto calculado con EPA real del suplente (${starter.name}).`
+        : `Titular ausente (${nominalQb1.name}); juega el suplente (${starter.name}).`
     );
     if (starterAtt < 100) {
       sampleQuality = 'small_sample';

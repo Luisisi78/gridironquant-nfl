@@ -8,6 +8,7 @@ import {
 import { fetchWeatherForStadium } from '../services/weatherService';
 import { getStadium } from '../services/stadiums';
 import { makeMeta } from '../services/dataQuality';
+import { parseInjuryStatuses } from '../engine/injuryStatus';
 import ManualAdjustmentsPanel from '../components/ManualAdjustmentsPanel';
 import DataQualityBadge from '../components/DataQualityBadge';
 
@@ -63,22 +64,10 @@ export default function MatchAnalysisScreen({ match, onBack, onProceed }: Props)
         ? statsFromFlat(aStats.value.data, match.away.id, aStats.value.meta)
         : EMPTY_STATS(match.away.id);
 
-      const statusByPlayerId = new Map<string, PlayerInfo['status']>();
-      if (inj.status === 'fulfilled') {
-        for (const g of inj.value.data?.injuries ?? []) {
-          for (const i of g.injuries ?? []) {
-            const id = i.athlete?.id;
-            if (!id) continue;
-            const st = (i.status ?? '').toUpperCase();
-            statusByPlayerId.set(
-              id,
-              st.includes('OUT') ? 'OUT' :
-              st.includes('DOUBT') ? 'DOUBTFUL' :
-              st.includes('QUEST') ? 'QUESTIONABLE' : 'ACTIVE'
-            );
-          }
-        }
-      }
+      // ESPN /injuries no trae athlete.id (va en links/headshot).
+      const statusByPlayerId = inj.status === 'fulfilled'
+        ? parseInjuryStatuses(inj.value.data).statusByPlayerId
+        : new Map<string, PlayerInfo['status']>();
 
       const homePlayers = hRoster.status === 'fulfilled'
         ? buildPlayers(match.home.id, hRoster.value.data, statusByPlayerId, hRoster.value.meta)
