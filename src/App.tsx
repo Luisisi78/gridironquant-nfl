@@ -1,4 +1,3 @@
-// src/App.tsx
 import { useState } from 'react';
 import HomeScreen from './screens/HomeScreen';
 import MatchAnalysisScreen from './screens/MatchAnalysisScreen';
@@ -14,25 +13,32 @@ type Route =
 
 export default function App() {
   const [route, setRoute] = useState<Route>({ name: 'home' });
+  const activeTab = route.name === 'history' ? 'history' : 'games';
 
   return (
-    <div className="h-full flex flex-col bg-bg">
-      <header className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-        <h1 className="text-lg font-bold tracking-tight">
-          Gridiron<span className="text-accent">Quant</span> NFL
-        </h1>
-        <nav className="flex gap-2 text-sm">
+    <div className="app-shell h-full flex flex-col bg-bg">
+      <header className="app-header px-4 py-3 flex items-center justify-between gap-3">
+        <div className="brand-lockup min-w-0 flex items-center gap-3">
+          <div className="brand-mark">
+            <img src="/gridironquant-logo.webp" alt="GridironQuant NFL" />
+          </div>
+          <div className="min-w-0">
+            <div className="brand-name">Gridiron<span>Quant</span></div>
+            <div className="brand-subtitle">NFL ANALYTICS</div>
+          </div>
+        </div>
+        <nav className="top-nav flex shrink-0 items-center gap-1" aria-label="Navegación principal">
           <button
-            className={route.name === 'home' ? 'text-accent' : 'text-slate-400'}
+            className={activeTab === 'games' ? 'top-nav-item active' : 'top-nav-item'}
             onClick={() => setRoute({ name: 'home' })}
           >Partidos</button>
           <button
-            className={route.name === 'history' ? 'text-accent' : 'text-slate-400'}
+            className={activeTab === 'history' ? 'top-nav-item active' : 'top-nav-item'}
             onClick={() => setRoute({ name: 'history' })}
           >Historial</button>
         </nav>
       </header>
-      <main className="flex-1 overflow-y-auto scrollbar-thin">
+      <main className="app-content flex-1 overflow-y-auto scrollbar-thin">
         {route.name === 'home' && (
           <HomeScreen onSelect={(m) => setRoute({ name: 'analysis', match: m })} />
         )}
