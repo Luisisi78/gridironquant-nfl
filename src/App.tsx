@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { LOGO_DATA_URI } from './assets/logo';
 import HomeScreen from './screens/HomeScreen';
 import MatchAnalysisScreen from './screens/MatchAnalysisScreen';
 import PredictionScreen from './screens/PredictionScreen';
@@ -20,7 +21,7 @@ export default function App() {
       <header className="app-header px-4 py-3 flex items-center justify-between gap-3">
         <div className="brand-lockup min-w-0 flex items-center gap-3">
           <div className="brand-mark">
-            <img src="/gridironquant-logo.webp" alt="GridironQuant NFL" />
+            <img src={LOGO_DATA_URI} alt="GridironQuant NFL" />
           </div>
           <div className="min-w-0">
             <div className="brand-name">Gridiron<span>Quant</span></div>
