@@ -2,13 +2,52 @@
 @tailwind components;
 @tailwind utilities;
 
-html, body, #root { height: 100%; }
-body { overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
-
-.scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
-.scrollbar-thin::-webkit-scrollbar-thumb { background: #2b3648; border-radius: 3px; }
-
-.card { @apply bg-bg-card rounded-2xl p-4 border border-slate-800; }
+:root {
+  color-scheme: dark;
+  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+  --panel: #101827;
+  --panel-border: rgba(105, 128, 158, .22);
+  --cyan: #20c7df;
+  --orange: #f28a32;
+}
+html, body, #root { height: 100%; min-height: 100%; }
+body { margin: 0; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; background: #070b14; }
+button { -webkit-tap-highlight-color: transparent; }
+.app-shell { background: radial-gradient(ellipse at 50% 15%, rgba(10, 83, 91, .17), transparent 44%), #070b14; }
+.app-header {
+  position: sticky; top: 0; z-index: 30;
+  min-height: 76px;
+  padding-top: max(12px, env(safe-area-inset-top));
+  background: rgba(5, 12, 23, .96);
+  border-bottom: 1px solid rgba(125, 149, 176, .16);
+  backdrop-filter: blur(18px);
+}
+.brand-mark {
+  width: 42px; height: 42px; flex: 0 0 42px; overflow: hidden;
+  border-radius: 15px; border: 1px solid rgba(32,199,223,.42);
+  background: #071a2b; box-shadow: 0 0 24px rgba(32,199,223,.12);
+}
+.brand-mark img { width: 100%; height: 100%; object-fit: cover; }
+.brand-name { color: #f8fafc; font-size: 15px; line-height: 1.1; font-weight: 850; letter-spacing: -.045em; white-space: nowrap; }
+.brand-name span { color: var(--cyan); }
+.brand-subtitle { margin-top: 3px; color: #94a3b8; font-size: 9px; line-height: 1; font-weight: 800; letter-spacing: .19em; }
+.top-nav { padding: 4px; border: 1px solid rgba(111,130,158,.24); border-radius: 17px; background: #111827; }
+.top-nav-item { padding: 8px 9px; border-radius: 12px; color: #94a3b8; font-size: 11px; font-weight: 750; transition: .18s ease; }
+.top-nav-item.active { color: var(--cyan); background: rgba(8, 95, 116, .22); box-shadow: inset 0 0 0 1px rgba(32,199,223,.22); }
+.app-content { overscroll-behavior: contain; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+.scrollbar-thin::-webkit-scrollbar { width: 5px; height: 5px; }
+.scrollbar-thin::-webkit-scrollbar-thumb { background: #2b3648; border-radius: 8px; }
+.card { @apply rounded-2xl p-4; background: linear-gradient(145deg, rgba(17,26,41,.98), rgba(13,20,33,.98)); border: 1px solid var(--panel-border); box-shadow: 0 8px 24px rgba(0,0,0,.10); }
 .btn { @apply px-4 py-2 rounded-lg font-medium transition-colors; }
-.btn-primary { @apply btn bg-accent text-slate-900 hover:bg-cyan-300; }
+.btn-primary { @apply btn text-slate-950; background: linear-gradient(100deg, #12bcd4, #2bd0b4); }
+.btn-primary:hover { filter: brightness(1.07); }
 .btn-ghost { @apply btn bg-bg-hover text-slate-200 hover:bg-slate-700; }
+
+.prediction-hero { border-color: rgba(32,199,223,.34); box-shadow: 0 0 32px rgba(32,199,223,.07), 0 8px 24px rgba(0,0,0,.12); }
+.probability-track { display: flex; width: 100%; height: 9px; overflow: hidden; border-radius: 999px; background: #202b3d; gap: 1px; }
+.probability-track span { display: block; min-width: 0; transition: width .25s ease; }
+.prob-home { background: var(--cyan); }
+.prob-tie { background: #64748b; }
+.prob-away { background: var(--orange); }

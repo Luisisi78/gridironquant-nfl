@@ -89,6 +89,17 @@ def train_target(master: pd.DataFrame, target: str, val_season: int):
         except Exception as e:
             print(f"  [{target}] {name} FAILED: {e}")
 
+    if best is None:
+        raise RuntimeError(f"No se pudo entrenar ningún modelo para {target}.")
+
+    # El modelo final incorpora también la temporada usada para seleccionar
+    # el algoritmo; los MAE/RMSE conservados son exclusivamente de validación.
+    fit_df = master[master["season"] <= val_season]
+    X_fit = fit_df[cols].fillna(0).to_numpy(dtype=np.float32)
+    y_fit = fit_df[target].to_numpy(dtype=np.float32)
+    final_model = _models()[best["name"]]
+    final_model.fit(X_fit, y_fit)
+    best["model"] = final_model
     return {"best": best, "all": results, "cols": cols}
 
 

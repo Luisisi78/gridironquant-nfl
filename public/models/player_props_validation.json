@@ -1,0 +1,370 @@
+{
+  "version": "player-props-wf-v1",
+  "source": "gridironquant.db / fact_player_game + fact_snap_count + fact_game",
+  "protocol": {
+    "train_seasons": [
+      2020,
+      2021,
+      2022,
+      2023
+    ],
+    "calibration_season": 2024,
+    "test_season": 2025,
+    "feature_rule": "player/team rolling means shifted by one game; current-game outcomes excluded",
+    "snap_join": "game_id + team + normalized player name; unmatched snap share left missing"
+  },
+  "feature_count": 47,
+  "positions": {
+    "QB": {
+      "rows": 4076,
+      "targets": {
+        "passing_yards": {
+          "regression": {
+            "n_train": 2687,
+            "n_test": 692,
+            "mae": 69.41874451047225,
+            "rmse": 87.51746328785491,
+            "baseline_mean_mae": 82.29769431495255
+          },
+          "calibrated_over_lines": {
+            "200": {
+              "n": 692,
+              "prevalence": 0.4985549132947977,
+              "brier": 0.21662185249030216,
+              "log_loss": 0.6235770936611436,
+              "auc": 0.7102785782901057
+            },
+            "250": {
+              "n": 692,
+              "prevalence": 0.3020231213872832,
+              "brier": 0.18798244514997867,
+              "log_loss": 0.5570533040940203,
+              "auc": 0.7088967477983497
+            },
+            "300": {
+              "n": 692,
+              "prevalence": 0.10549132947976879,
+              "brier": 0.09202522731513564,
+              "log_loss": 0.31897263236075807,
+              "auc": 0.6719853055082213
+            }
+          }
+        },
+        "passing_tds": {
+          "regression": {
+            "n_train": 2687,
+            "n_test": 692,
+            "mae": 0.8757614193171446,
+            "rmse": 1.0855562688864326,
+            "baseline_mean_mae": 0.9843266982323366
+          },
+          "calibrated_over_lines": {
+            "1": {
+              "n": 692,
+              "prevalence": 0.653179190751445,
+              "brier": 0.19056385136697457,
+              "log_loss": 0.5660019096055576,
+              "auc": 0.735997418879056
+            }
+          }
+        },
+        "interceptions": {
+          "regression": {
+            "n_train": 2687,
+            "n_test": 692,
+            "mae": 0.6645796260015264,
+            "rmse": 0.7967859893428532,
+            "baseline_mean_mae": 0.6793198250622243
+          },
+          "calibrated_over_lines": {}
+        },
+        "rushing_yards": {
+          "regression": {
+            "n_train": 2687,
+            "n_test": 692,
+            "mae": 11.365728638840833,
+            "rmse": 15.523085451555835,
+            "baseline_mean_mae": 14.369495816939189
+          },
+          "calibrated_over_lines": {
+            "50": {
+              "n": 692,
+              "prevalence": 0.06358381502890173,
+              "brier": 0.05601541117784477,
+              "log_loss": 0.21035303166743152,
+              "auc": 0.7608200056116723
+            }
+          }
+        }
+      }
+    },
+    "RB": {
+      "rows": 9639,
+      "targets": {
+        "rushing_yards": {
+          "regression": {
+            "n_train": 6355,
+            "n_test": 1660,
+            "mae": 19.420695748110422,
+            "rmse": 28.064289279185623,
+            "baseline_mean_mae": 28.69040400784886
+          },
+          "calibrated_over_lines": {
+            "50": {
+              "n": 1660,
+              "prevalence": 0.2620481927710843,
+              "brier": 0.13546564850593878,
+              "log_loss": 0.41967655217038674,
+              "auc": 0.8419892094768942
+            },
+            "100": {
+              "n": 1660,
+              "prevalence": 0.060240963855421686,
+              "brier": 0.05451719366553919,
+              "log_loss": 0.2017504511074612,
+              "auc": 0.786852564102564
+            }
+          }
+        },
+        "receiving_yards": {
+          "regression": {
+            "n_train": 6355,
+            "n_test": 1660,
+            "mae": 9.929496059291107,
+            "rmse": 14.44140880951703,
+            "baseline_mean_mae": 12.505445005829767
+          },
+          "calibrated_over_lines": {
+            "50": {
+              "n": 1660,
+              "prevalence": 0.04216867469879518,
+              "brier": 0.0374380559751556,
+              "log_loss": 0.14848746991039305,
+              "auc": 0.8015408805031446
+            },
+            "100": {
+              "n": 1660,
+              "prevalence": 0.0024096385542168677,
+              "brier": 0.002401095754645815,
+              "log_loss": 0.01625358580850429,
+              "auc": 0.7671346618357489
+            }
+          }
+        },
+        "receptions": {
+          "regression": {
+            "n_train": 6355,
+            "n_test": 1660,
+            "mae": 1.065347960148768,
+            "rmse": 1.415988817773546,
+            "baseline_mean_mae": 1.4298554406453512
+          },
+          "calibrated_over_lines": {
+            "4": {
+              "n": 1660,
+              "prevalence": 0.11566265060240964,
+              "brier": 0.0821883654301126,
+              "log_loss": 0.27104820013063463,
+              "auc": 0.8462548251589463
+            },
+            "6": {
+              "n": 1660,
+              "prevalence": 0.03734939759036145,
+              "brier": 0.031605499182965416,
+              "log_loss": 0.12164313624358956,
+              "auc": 0.864805805644152
+            }
+          }
+        },
+        "rushing_tds": {
+          "regression": {
+            "n_train": 6355,
+            "n_test": 1660,
+            "mae": 0.33558196448512057,
+            "rmse": 0.507836340136628,
+            "baseline_mean_mae": 0.3838027167679372
+          },
+          "calibrated_over_lines": {
+            "1": {
+              "n": 1660,
+              "prevalence": 0.18674698795180722,
+              "brier": 0.13967823997625223,
+              "log_loss": 0.4343824756595431,
+              "auc": 0.7326391875746714
+            }
+          }
+        },
+        "receiving_tds": {
+          "regression": {
+            "n_train": 6355,
+            "n_test": 1660,
+            "mae": 0.10949968036342944,
+            "rmse": 0.2591542950774606,
+            "baseline_mean_mae": 0.11933843951731395
+          },
+          "calibrated_over_lines": {
+            "1": {
+              "n": 1660,
+              "prevalence": 0.05963855421686747,
+              "brier": 0.054157043683541115,
+              "log_loss": 0.2100122628782105,
+              "auc": 0.7266903500087356
+            }
+          }
+        }
+      }
+    },
+    "WR": {
+      "rows": 15306,
+      "targets": {
+        "receiving_yards": {
+          "regression": {
+            "n_train": 10116,
+            "n_test": 2633,
+            "mae": 20.406328160061587,
+            "rmse": 27.627809999318888,
+            "baseline_mean_mae": 27.905819760057916
+          },
+          "calibrated_over_lines": {
+            "50": {
+              "n": 2633,
+              "prevalence": 0.22749715153816938,
+              "brier": 0.13751447165822858,
+              "log_loss": 0.4252155643549029,
+              "auc": 0.8105191707582122
+            },
+            "100": {
+              "n": 2633,
+              "prevalence": 0.05203190277250285,
+              "brier": 0.045079775462843426,
+              "log_loss": 0.16616254397339886,
+              "auc": 0.8358541549691184
+            }
+          }
+        },
+        "receptions": {
+          "regression": {
+            "n_train": 10116,
+            "n_test": 2633,
+            "mae": 1.3466214698732657,
+            "rmse": 1.7858465651134432,
+            "baseline_mean_mae": 1.978707419306346
+          },
+          "calibrated_over_lines": {
+            "4": {
+              "n": 2633,
+              "prevalence": 0.2711735662742119,
+              "brier": 0.1369083209804935,
+              "log_loss": 0.41914261648674433,
+              "auc": 0.848213282186246
+            },
+            "6": {
+              "n": 2633,
+              "prevalence": 0.10976072920622863,
+              "brier": 0.07946226838387772,
+              "log_loss": 0.2596395261455073,
+              "auc": 0.8581897977018552
+            }
+          }
+        },
+        "receiving_tds": {
+          "regression": {
+            "n_train": 10116,
+            "n_test": 2633,
+            "mae": 0.2886860761570749,
+            "rmse": 0.4296216727329576,
+            "baseline_mean_mae": 0.32732085251267595
+          },
+          "calibrated_over_lines": {
+            "1": {
+              "n": 2633,
+              "prevalence": 0.1682491454614508,
+              "brier": 0.12809320145363115,
+              "log_loss": 0.4110758175172155,
+              "auc": 0.7192981642392571
+            }
+          }
+        }
+      }
+    },
+    "TE": {
+      "rows": 7571,
+      "targets": {
+        "receiving_yards": {
+          "regression": {
+            "n_train": 4956,
+            "n_test": 1340,
+            "mae": 15.122037439092233,
+            "rmse": 20.898178591462447,
+            "baseline_mean_mae": 19.2819377687832
+          },
+          "calibrated_over_lines": {
+            "50": {
+              "n": 1340,
+              "prevalence": 0.13059701492537312,
+              "brier": 0.09376507091148073,
+              "log_loss": 0.31220983147816306,
+              "auc": 0.8225407725321887
+            },
+            "100": {
+              "n": 1340,
+              "prevalence": 0.014179104477611941,
+              "brier": 0.01328520120645711,
+              "log_loss": 0.06095320860347708,
+              "auc": 0.8706721383322044
+            }
+          }
+        },
+        "receptions": {
+          "regression": {
+            "n_train": 4956,
+            "n_test": 1340,
+            "mae": 1.231971022607658,
+            "rmse": 1.6813264363158995,
+            "baseline_mean_mae": 1.6466670882873766
+          },
+          "calibrated_over_lines": {
+            "4": {
+              "n": 1340,
+              "prevalence": 0.22388059701492538,
+              "brier": 0.12634684714724817,
+              "log_loss": 0.39480612318909614,
+              "auc": 0.8382163461538461
+            },
+            "6": {
+              "n": 1340,
+              "prevalence": 0.08358208955223881,
+              "brier": 0.06761125574550161,
+              "log_loss": 0.22818774083374338,
+              "auc": 0.833607201023732
+            }
+          }
+        },
+        "receiving_tds": {
+          "regression": {
+            "n_train": 4956,
+            "n_test": 1340,
+            "mae": 0.279351320838638,
+            "rmse": 0.4229257328400627,
+            "baseline_mean_mae": 0.2961421705034152
+          },
+          "calibrated_over_lines": {
+            "1": {
+              "n": 1340,
+              "prevalence": 0.15671641791044777,
+              "brier": 0.1273404453261326,
+              "log_loss": 0.41929358996283117,
+              "auc": 0.6540665823851665
+            }
+          }
+        }
+      }
+    }
+  },
+  "limitations": [
+    "Backtest is one held-out season (2025), not proof of future performance.",
+    "Player ID/name matching can leave snap share missing.",
+    "No sportsbook odds or market closing lines were present in this evaluation.",
+    "The live ESPN roster feed does not yet supply these exact lagged features; app projections remain experimental until runtime feature parity is implemented."
+  ]
+}

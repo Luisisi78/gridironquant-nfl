@@ -107,14 +107,27 @@ def select_best_for_target(df: pd.DataFrame, target: str, val_season: int) -> Di
         except Exception as e:
             print(f"  [{target}] {name} FAILED: {e}")
 
+    if not results:
+        raise RuntimeError(f"No se pudo entrenar ningún modelo para {target}.")
     best_name = min(results, key=lambda k: results[k]["mae"])
-    print(f"  [{target}] BEST: {best_name} (MAE={results[best_name]['mae']:.3f})")
+    print(f"  [{target}] BEST en validación: {best_name} (MAE={results[best_name]['mae']:.3f})")
+
+    # Tras elegir hiperparámetros con validation, reentrenamos el artefacto
+    # final con todo el histórico disponible hasta esa temporada. La métrica
+    # guardada sigue siendo la de validación, no una métrica in-sample.
+    final_model = _build_model(best_name)
+    cols = results[best_name]["cols"]
+    fit_df = df[df["season"] <= val_season]
+    X_fit = fit_df[cols].fillna(0).to_numpy(dtype=np.float32)
+    y_fit = fit_df[target].to_numpy(dtype=np.float32)
+    final_model.fit(X_fit, y_fit)
+
     return {
         "best_name": best_name,
-        "best_model": results[best_name]["model"],
+        "best_model": final_model,
         "best_mae": results[best_name]["mae"],
         "best_rmse": results[best_name]["rmse"],
-        "feature_cols": results[best_name]["cols"],
+        "feature_cols": cols,
         "all": {k: {"mae": v["mae"], "rmse": v["rmse"]} for k, v in results.items()},
     }
 

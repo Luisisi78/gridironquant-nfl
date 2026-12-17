@@ -1,5 +1,5 @@
 import { PredictionReport as Report } from '../types/prediction';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'recharts';
 
 interface Props {
   report: Report;
@@ -64,6 +64,11 @@ export default function PredictionReport({ report }: Props) {
             <div className="text-slate-500">P({awayAbbr})</div>
             <div className="font-mono text-slate-100">{(simulation.awayWinProb * 100).toFixed(1)}%</div>
           </div>
+        </div>
+        <div className="mt-3 probability-track" role="img" aria-label={`Probabilidad ${homeAbbr} ${(simulation.homeWinProb * 100).toFixed(1)}%, empate ${(simulation.tieProb * 100).toFixed(1)}%, ${awayAbbr} ${(simulation.awayWinProb * 100).toFixed(1)}%`}>
+          <span className="prob-home" style={{ width: `${simulation.homeWinProb * 100}%` }} />
+          <span className="prob-tie" style={{ width: `${simulation.tieProb * 100}%` }} />
+          <span className="prob-away" style={{ width: `${simulation.awayWinProb * 100}%` }} />
         </div>
       </div>
 
@@ -157,7 +162,7 @@ export default function PredictionReport({ report }: Props) {
       )}
 
       <div className="text-xs text-slate-500 text-center">
-        Modelo {report.modelVersion} · semilla {report.seed} ·{' '}
+        Estimación estadística; no garantiza el resultado. Modelo {report.modelVersion} · semilla {report.seed} ·{' '}
         {new Date(report.generatedAt).toLocaleString('es-ES')}
       </div>
     </div>
@@ -176,5 +181,3 @@ function buildDistData(homeDist: number[], awayDist: number[]) {
   }
   return out;
 }
-
-void Cell;
