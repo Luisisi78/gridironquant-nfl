@@ -61,4 +61,10 @@ export interface PredictionReport {
    *  informativo: el backtest 2022-2024 no mostró mejora al meterlo al
    *  motor. undefined si ESPN no dio los campos. */
   yardMatchup?: YardMatchup;
+  /** Bajas estructuradas para el reporte IA (.txt). */
+  injuries?: { teamAbbr: string; name: string; position: string; status: string }[];
+  injuryAdjHome?: number;
+  injuryAdjAway?: number;
+  /** false = ESPN no dio lesiones cruzables; no asumir plantel completo. */
+  injuriesOk?: boolean;
 }

@@ -72,9 +72,11 @@ export async function predictMatch(
   // ESPN /injuries no trae athlete.id: el id va en links/headshot
   // (ver injuryStatus.ts). Sin esto todos figuraban ACTIVE.
   let statusByPlayerId = new Map<string, PlayerInfo['status']>();
+  let injuriesOk = false;
   if (injuriesRes.status === 'fulfilled') {
     const parsed = parseInjuryStatuses(injuriesRes.value.data);
     statusByPlayerId = parsed.statusByPlayerId;
+    injuriesOk = parsed.total > 0 && parsed.matched > 0;
     if (parsed.total === 0 || parsed.matched === 0) {
       notes.push('Lesiones: ESPN respondió sin registros cruzables; no se asume que todos juegan, el ajuste queda en 0 por falta de datos.');
     }
@@ -397,6 +399,13 @@ export async function predictMatch(
     ensemble: finalPred, simulation: sim, factors,
     playerProjections: projections, reliability, dataQuality,
     generatedAt: new Date().toISOString(), modelVersion, seed, notes,
+    injuries: [
+      ...injAway.affectedPlayers.map((a) => ({ teamAbbr: match.away.abbreviation, name: a.name, position: a.position, status: a.status })),
+      ...injHome.affectedPlayers.map((a) => ({ teamAbbr: match.home.abbreviation, name: a.name, position: a.position, status: a.status })),
+    ],
+    injuryAdjHome: injHome.totalPointsDelta,
+    injuryAdjAway: injAway.totalPointsDelta,
+    injuriesOk,
   };
 }
 

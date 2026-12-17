@@ -175,3 +175,7 @@ python -m training.models.train_player_props
 El informe muestra MAE/RMSE de regresión y Brier/LogLoss/AUC de líneas calibradas. La calibración sigmoide se ajusta solo con 2024 y se evalúa en 2025. Las líneas con una sola clase en alguno de los cortes se omiten.
 
 **Limitaciones conocidas:** el test es una sola temporada; no hay cuotas/closing lines en esta evaluación; el cruce de snaps usa `game_id + team + nombre normalizado` y puede dejar datos faltantes. Más importante: la app aún no conecta estas features históricas lagged con el roster ESPN en vivo, por lo que el backtest no valida las proyecciones que aparecen arriba. No presentar sus métricas como rendimiento live ni como rentabilidad de apuestas. Se requiere integrar el mismo constructor de features al runtime y repetir backtest walk-forward por temporada/mercado antes de retirar la etiqueta experimental.
+
+## Reporte IA (.txt)
+
+Botón "⬇ Reporte IA (.txt)" en la predicción de cada partido y "⬇ Reporte IA de todos los partidos (.txt)" en la lista (partidos próximos). Genera texto plano ultracompacto (`src/services/reportExport.ts`) pensado para pegar/subir a una IA gastando pocos tokens (~2.5 KB por partido): ensemble, predicciones por modelo (incluido el challenger GQ-CAVM-DB con su cobertura), percentiles de margen, línea de mercado DraftKings vía ESPN summary, bajas O/D/Q y props p50 etiquetados como experimentales/no calibrados. En Android se comparte con Filesystem+Share de Capacitor; en web se descarga o se copia al portapapeles.

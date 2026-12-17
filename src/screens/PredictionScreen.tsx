@@ -10,6 +10,7 @@ import FactorsWaterfall from '../components/FactorsWaterfall';
 import PlayerProjectionsTable from '../components/PlayerProjectionsTable';
 import WhatIfPanel from '../components/WhatIfPanel';
 import ReliabilityGauge from '../components/ReliabilityGauge';
+import { buildReport, deliverReport, fetchMarketLine, reportFilename } from '../services/reportExport';
 
 interface Props {
   match: MatchInfo;
@@ -22,6 +23,8 @@ export default function PredictionScreen({ match, onBack }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [calibrated, setCalibrated] = useState(false);
   const [savedId, setSavedId] = useState<number | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -92,6 +95,29 @@ export default function PredictionScreen({ match, onBack }: Props) {
         </h2>
         <div className="w-8" />
       </div>
+
+      <button
+        className="btn-ghost w-full"
+        disabled={exporting}
+        onClick={async () => {
+          setExporting(true);
+          setExportMsg(null);
+          try {
+            const market = await fetchMarketLine(match.eventId);
+            const text = buildReport([{ report, market }]);
+            const how = await deliverReport(
+              reportFilename(`${match.away.abbreviation}-en-${match.home.abbreviation}`), text);
+            setExportMsg(how === 'clipboard' ? 'Reporte copiado al portapapeles.' : 'Reporte IA listo (.txt).');
+          } catch (e) {
+            setExportMsg(`No se pudo generar el reporte: ${String(e)}`);
+          } finally {
+            setExporting(false);
+          }
+        }}
+      >
+        {exporting ? 'Generando reporte…' : '⬇ Reporte IA (.txt)'}
+      </button>
+      {exportMsg && <p className="text-xs text-slate-500 text-center">{exportMsg}</p>}
 
       <PredictionReport report={report} />
 

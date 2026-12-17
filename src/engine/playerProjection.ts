@@ -110,10 +110,15 @@ export function projectPlayer(input: PlayerProjectionInput): PlayerProjection {
   if (pos === 'QB') {
     const attempts = player.stats.passAttempts ?? 500;
     const games = 17;
+    // Sin stats del roster (ESPN no las trae) se usa el prior de posición,
+    // igual que RB/WR/TE; antes QB quedaba en 0 yardas y 0 TD.
+    const hasStats = player.stats.passYards !== undefined || player.stats.yardsPerAttempt !== undefined;
     const ypa = player.stats.yardsPerAttempt ?? (player.stats.passYards ?? 0) / Math.max(1, attempts);
-    const meanYards = (attempts / games) * ypa * (input.teamTotalPoints / 22) * 0.9 * vol;
-    const tdsRate = (player.stats.passTds ?? 0) / Math.max(1, attempts);
-    const meanTds = (attempts / games) * tdsRate * (input.teamTotalPoints / 22) * vol;
+    const meanYards = (hasStats ? (attempts / games) * ypa : POSITION_PRIOR.QB.passYards)
+      * (input.teamTotalPoints / 22) * 0.9 * vol;
+    const meanTds = (player.stats.passTds !== undefined
+      ? (attempts / games) * (player.stats.passTds / Math.max(1, attempts))
+      : POSITION_PRIOR.QB.passTds) * (input.teamTotalPoints / 22) * vol;
 
     const yd = new Float64Array(NSIM);
     for (let i = 0; i < NSIM; i++) {
@@ -159,7 +164,9 @@ export function projectPlayer(input: PlayerProjectionInput): PlayerProjection {
     const recYd = new Float64Array(NSIM);
     const recs = new Float64Array(NSIM);
     const tds = new Float64Array(NSIM);
-    const tdMean = ((player.stats.rushTds ?? 0) + (player.stats.recTds ?? 0)) / 17 * (input.teamTotalPoints / 22) * vol;
+    const tdMean = (player.stats.rushTds !== undefined || player.stats.recTds !== undefined
+      ? ((player.stats.rushTds ?? 0) + (player.stats.recTds ?? 0)) / 17
+      : p.tds) * (input.teamTotalPoints / 22) * vol;
 
     for (let i = 0; i < NSIM; i++) {
       carries[i] = negBinSample(carriesMean, carriesMean * 1.4, rand);
@@ -190,7 +197,8 @@ export function projectPlayer(input: PlayerProjectionInput): PlayerProjection {
   const recYardsMean = ((player.stats.recYards ?? p.recYards * 17) / 17) *
     (input.teamTotalPoints / 22) * (1 + target * 0.15) * vol;
   const recCountMean = (player.stats.receptions ?? p.receptions * 17) / 17 * vol;
-  const tdMean = (player.stats.recTds ?? 0) / 17 * (input.teamTotalPoints / 22) * vol;
+  const tdMean = (player.stats.recTds !== undefined ? player.stats.recTds / 17 : p.tds)
+    * (input.teamTotalPoints / 22) * vol;
 
   const recYd = new Float64Array(NSIM);
   const recs = new Float64Array(NSIM);

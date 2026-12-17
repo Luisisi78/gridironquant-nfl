@@ -2,6 +2,11 @@ import { useEffect, useState } from 'react';
 import { MatchInfo } from '../types';
 import { fetchScoreboard } from '../services/espnService';
 import MatchCard from '../components/MatchCard';
+import { predictMatch } from '../engine/predictionEngine';
+import { loadManifest } from '../engine/onnxRunner';
+import {
+  buildReport, deliverReport, fetchMarketLine, reportFilename, type GameReport,
+} from '../services/reportExport';
 
 interface Props {
   onSelect: (m: MatchInfo) => void;
@@ -12,6 +17,8 @@ export default function HomeScreen({ onSelect }: Props) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'pre' | 'post'>('all');
+  const [exporting, setExporting] = useState<string | null>(null);
+  const [exportMsg, setExportMsg] = useState<string | null>(null);
 
   const load = async (force = false) => {
     setLoading(true);
@@ -39,6 +46,40 @@ export default function HomeScreen({ onSelect }: Props) {
     m.status === 'pre' && !today.includes(m)
   );
   const recent = filtered.filter((m) => m.status === 'post');
+  const upcomingAll = matches.filter((m) => m.status === 'pre');
+
+  const exportAll = async () => {
+    setExportMsg(null);
+    try {
+      const manifest = await loadManifest().catch(() => null);
+      const calibration = manifest?.reliability?.calibration
+        ? { method: 'platt' as const, platt: manifest.reliability.calibration.platt }
+        : { method: 'none' as const };
+      const games: GameReport[] = [];
+      let failed = 0;
+      // Secuencial: predictMatch comparte sesiones ONNX y caché; en paralelo
+      // se pisan. Puede tardar con la semana completa.
+      for (let i = 0; i < upcomingAll.length; i++) {
+        setExporting(`Generando reporte… ${i + 1}/${upcomingAll.length}`);
+        try {
+          const report = await predictMatch(upcomingAll[i], { calibration });
+          const market = await fetchMarketLine(upcomingAll[i].eventId);
+          games.push({ report, market });
+        } catch {
+          failed++;
+        }
+      }
+      if (games.length === 0) throw new Error('ningún partido se pudo predecir');
+      const how = await deliverReport(reportFilename('semana'), buildReport(games));
+      setExportMsg(
+        (how === 'clipboard' ? 'Reporte copiado al portapapeles.' : 'Reporte IA listo (.txt).')
+        + (failed ? ` ${failed} partido(s) fallaron y quedaron fuera.` : ''));
+    } catch (e) {
+      setExportMsg(`No se pudo generar el reporte: ${String(e)}`);
+    } finally {
+      setExporting(null);
+    }
+  };
 
   return (
     <div className="p-4 space-y-6">
@@ -69,6 +110,13 @@ export default function HomeScreen({ onSelect }: Props) {
           </button>
         ))}
       </div>
+
+      {upcomingAll.length > 0 && (
+        <button className="btn-ghost w-full" disabled={exporting !== null} onClick={() => void exportAll()}>
+          {exporting ?? '⬇ Reporte IA de todos los partidos (.txt)'}
+        </button>
+      )}
+      {exportMsg && <p className="text-xs text-slate-500 text-center">{exportMsg}</p>}
 
       {loading && <div className="text-center text-slate-500 py-10">Cargando…</div>}
       {error && (
