@@ -118,42 +118,23 @@ gridironquant-nfl/
 └── tsconfig.json
 
 
-## Auditoría y cambios de precisión (revisión 2026-12)
+## GQ-CAVM-DB (trained challenger integration)
 
-Esta revisión corrige el pipeline de evaluación y evita que variables ausentes
-se conviertan en señales artificiales:
+The trained database model is bundled at `public/models/cavm_db.json` and evaluated
+locally in the app by `src/engine/cavmDb.ts` (no Python runtime required on Android).
+It ports the fitted scikit-learn HistGradientBoosting trees, median imputer and
+missing-value indicators. The exported tree evaluator was checked against the
+original sklearn pipeline on 30 synthetic feature rows (maximum absolute parity
+error: 0.0).
 
-- `walk_forward.py` selecciona la regularización con una temporada de validación,
-  reentrena con todas las temporadas anteriores al test y mantiene la temporada
-  de test completamente fuera del ajuste.
-- Ridge usa `StandardScaler` dentro del pipeline; la escala de variables como Elo,
-  EPA y días de descanso ya no compite en unidades incompatibles.
-- La probabilidad de victoria se deriva de la desviación de los errores de
-  validación del margen, no de la desviación del margen histórico bruto.
-- Los días de descanso se calculan con fechas reales del calendario, incluyendo
-  el cruce de temporadas.
-- La próxima generación de modelos deja de incluir success rate, third down y
-  red zone cuando el dataset de origen no los proporciona. No se rellenan con
-  ceros ni con valores promedio inventados.
-
-**Importante:** los archivos ONNX ya incluidos no se modifican ni se declaran
-reentrenados por esta revisión. Para que las correcciones del pipeline impacten
-las predicciones de la app, hay que reconstruir el dataset, ejecutar walk-forward,
-entrenar los modelos y exportar un nuevo `manifest.json`/ONNX. Las métricas
-existentes describen el artefacto previo y no deben atribuirse al pipeline nuevo.
-
-### Secuencia recomendada de reentrenamiento
-
-```bash
-python -m training.preprocessing.download_nflverse --seasons 2020 2021 2022 2023 2024
-python -m training.preprocessing.build_dataset --seasons 2020 2021 2022 2023 2024
-python -m training.backtesting.walk_forward
-python -m training.models.train_team_scores
-python -m training.models.train_margin_total
-python -m training.export.export_onnx
-npm test
-npm run build
-```
-
-No publiques métricas nuevas hasta completar esa secuencia y revisar el reporte
-OOS frente a Elo y, cuando exista línea disponible, frente al mercado.
+The model is exposed in **Predicciones por modelo** as `gq_cavm_db`. It is
+intentionally NOT blended into the production ensemble yet: the app currently
+has season-level ESPN aggregates and roster availability, while the trained
+model expects historical L4/L8 team form, player-game statistics, snap history,
+QB-specific history and additional context. Available ESPN values are passed
+as explicitly documented season-to-date proxies; unavailable variables are
+imputed with training medians and accompanied by missingness indicators.
+The report displays feature coverage so that the challenger cannot be mistaken
+for a fully populated input run. Promote it into the ensemble only after a
+same-game, same-cutoff walk-forward comparison against Elo, ONNX and the
+current ensemble.

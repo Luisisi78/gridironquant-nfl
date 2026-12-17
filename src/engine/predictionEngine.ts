@@ -25,6 +25,7 @@ import { runMonteCarlo } from './monteCarlo';
 import { projectPlayer } from './playerProjection';
 import { applyCalibration, applyTotalCalibration, CalibrationModel, UNCALIBRATED } from './calibration';
 import { fetchNflverseGameRows, NflverseGame } from '../services/nflverseService';
+import { predictCavmDb } from './cavmDb';
 
 const DEFAULT_SEED = 42;
 const N_SIMS = 60000;
@@ -364,9 +365,35 @@ export async function predictMatch(
     notes.push('Matchup de yardas no disponible: ESPN no dio yardas ofensivas/defensivas por partido para algún equipo.');
   }
 
+  // --- GQ-CAVM-DB: modelo challenger entrenado con la base del usuario ---
+  // Se ejecuta en el dispositivo con los árboles exportados del pipeline sklearn.
+  // No se mezcla automáticamente en el ensemble: la app no dispone aún de
+  // player-game history/snapshots suficientes para cubrir todas las features.
+  let cavmModel: ModelPrediction | null = null;
+  try {
+    const cavm = await predictCavmDb({
+      match, home: homeStats, away: awayStats,
+      homePlayers, awayPlayers, weather,
+      altitudeM: stadium?.altitudeM ?? 0,
+    });
+    if (cavm) {
+      cavmModel = {
+        ...cavm.prediction,
+        model: `gq_cavm_db · ${(cavm.coverage * 100).toFixed(0)}% features`,
+      };
+      notes.push(
+        `GQ-CAVM-DB ejecutado (${cavm.availableFeatures}/${cavm.totalFeatures} features disponibles; ` +
+        `${cavm.trainedSample} partidos de entrenamiento). Se muestra como challenger y no altera ` +
+        `el ensemble hasta validar la cobertura y comparar fuera de muestra en el mismo conjunto.`
+      );
+    }
+  } catch (e) {
+    notes.push(`GQ-CAVM-DB no disponible: ${String(e)}.`);
+  }
+
   return {
     yardMatchup: yardMatchup ?? undefined,
-    match, teamModels: onnxRan ? [eloPred, effPred, onnxMargin] : [eloPred, effPred],
+    match, teamModels: [ ...(onnxRan ? [eloPred, effPred, onnxMargin] : [eloPred, effPred]), ...(cavmModel ? [cavmModel] : []) ],
     ensemble: finalPred, simulation: sim, factors,
     playerProjections: projections, reliability, dataQuality,
     generatedAt: new Date().toISOString(), modelVersion, seed, notes,

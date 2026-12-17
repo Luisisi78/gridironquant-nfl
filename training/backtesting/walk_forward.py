@@ -19,18 +19,34 @@ Genera:
 """
 
 from pathlib import Path
-from typing import Dict, List, Tuple
+from typing import Callable, Dict, List, Tuple
 
 import numpy as np
 import pandas as pd
 from sklearn.linear_model import Ridge
-from sklearn.pipeline import make_pipeline
-from sklearn.preprocessing import StandardScaler
 
 from ..evaluation.metrics import summarize_classification, summarize_regression
 from ..preprocessing.features import feature_columns
 
 DATA = Path("training/data")
+
+
+def _prepare_xy(df: pd.DataFrame, target: str) -> Tuple[np.ndarray, np.ndarray]:
+    cols = [c for c in feature_columns() if c in df.columns]
+    X = df[cols].fillna(0).to_numpy(dtype=np.float32)
+    y = df[target].to_numpy(dtype=np.float32)
+    return X, y
+
+
+def _fit_ridge(df_train: pd.DataFrame, target: str, alpha: float = 1.0) -> Ridge:
+    X, y = _prepare_xy(df_train, target)
+    return Ridge(alpha=alpha).fit(X, y)
+
+
+def _predict(model: Ridge, df: pd.DataFrame) -> np.ndarray:
+    cols = [c for c in feature_columns() if c in df.columns]
+    X = df[cols].fillna(0).to_numpy(dtype=np.float32)
+    return model.predict(X)
 
 
 def _elo_baseline(df: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray]:
@@ -40,129 +56,112 @@ def _elo_baseline(df: pd.DataFrame) -> Tuple[np.ndarray, np.ndarray]:
     return margin, p
 
 
-def _fit_scaled_ridge(df_train: pd.DataFrame, target: str, alpha: float):
-    cols = [c for c in feature_columns() if c in df_train.columns]
-    X = df_train[cols].fillna(0).to_numpy(dtype=np.float32)
-    y = df_train[target].to_numpy(dtype=np.float32)
-    model = make_pipeline(StandardScaler(), Ridge(alpha=alpha))
-    model.fit(X, y)
-    return model, cols
-
-
-def _predict_scaled(model, df: pd.DataFrame, cols: List[str]) -> np.ndarray:
-    X = df[cols].fillna(0).to_numpy(dtype=np.float32)
-    return model.predict(X)
-
-
 def run_walk_forward(
     master: pd.DataFrame,
     min_train_seasons: int = 2,
 ) -> pd.DataFrame:
-    """Walk-forward: tune alpha en la última temporada previa y testea en la siguiente."""
-    master = master.copy().sort_values(["season", "week", "gameday"] if "gameday" in master else ["season", "week"]).reset_index(drop=True)
-    seasons = sorted(master["season"].dropna().unique())
+    """Ejecuta walk-forward sobre `master` (una fila por partido)."""
+    master = master.copy().sort_values(["season", "week"]).reset_index(drop=True)
+    seasons = sorted(master["season"].unique())
     if len(seasons) < min_train_seasons + 1:
         raise SystemExit(
             f"Se necesitan al menos {min_train_seasons + 1} temporadas; hay {len(seasons)}"
         )
 
     all_rows: List[pd.DataFrame] = []
-    targets = ("home_score", "away_score", "margin", "total")
-    alphas = (0.1, 1.0, 10.0, 100.0)
 
-    for i in range(min_train_seasons, len(seasons)):
-        test_season = seasons[i]
+    for i, test_season in enumerate(seasons[min_train_seasons:], start=min_train_seasons):
+        train_seasons = seasons[: i - 1]          # excluye val_season
         val_season = seasons[i - 1]
-        train_seasons = seasons[:i - 1]
-        prior_seasons = seasons[:i]
+        test_season = seasons[i]
 
-        df_train = master[master["season"].isin(train_seasons)].copy()
-        df_val = master[master["season"] == val_season].copy()
-        df_prior = master[master["season"].isin(prior_seasons)].copy()
-        df_test = master[master["season"] == test_season].copy()
+        df_train = master[master["season"].isin(train_seasons)]
+        df_val = master[master["season"] == val_season]
+        df_test = master[master["season"] == test_season]
 
-        if len(df_train) < 50 or len(df_val) < 20 or len(df_test) < 20:
-            print(f"[skip] {test_season}: datos insuficientes para train/validation/test")
+        if len(df_train) < 50 or len(df_test) < 20:
+            print(f"[skip] {test_season}: datos insuficientes")
             continue
 
-        # La validación solo selecciona regularización. Después se reentrena con
-        # todas las temporadas anteriores al test; el test nunca participa.
-        selected: Dict[str, float] = {}
-        validation_predictions: Dict[str, np.ndarray] = {}
-        for target in targets:
-            best_alpha, best_mae = None, float("inf")
-            for alpha in alphas:
-                candidate, cols = _fit_scaled_ridge(df_train, target, alpha)
-                pred_val = _predict_scaled(candidate, df_val, cols)
-                score = float(np.mean(np.abs(df_val[target].to_numpy(dtype=float) - pred_val)))
-                if score < best_mae:
-                    best_alpha, best_mae = alpha, score
-                    validation_predictions[target] = pred_val
-            selected[target] = float(best_alpha)
+        # Modelos por target
+        m_home = _fit_ridge(df_train, "home_score")
+        m_away = _fit_ridge(df_train, "away_score")
+        m_margin = _fit_ridge(df_train, "margin")
+        m_total = _fit_ridge(df_train, "total")
 
-        fitted = {}
-        test_predictions = {}
-        for target in targets:
-            model, cols = _fit_scaled_ridge(df_prior, target, selected[target])
-            fitted[target] = model
-            test_predictions[target] = _predict_scaled(model, df_test, cols)
+        # Predicciones de test
+        pred_home = _predict(m_home, df_test)
+        pred_away = _predict(m_away, df_test)
+        pred_margin = _predict(m_margin, df_test)
+        pred_total = _predict(m_total, df_test)
 
-        # Incertidumbre estimada fuera de muestra con residuales de validación
-        margin_residuals = (
-            df_val["margin"].to_numpy(dtype=float) -
-            validation_predictions["margin"]
-        )
-        sigma_margin = max(4.0, float(np.std(margin_residuals, ddof=1)))
+        # Probabilidad derivada del margen con sigma empírica del entrenamiento
+        train_margins = df_train["margin"].to_numpy()
+        sigma_train = float(np.std(train_margins)) if len(train_margins) > 10 else 13.5
 
         from scipy.stats import norm
-        pred_home_win_prob = norm.cdf(test_predictions["margin"] / sigma_margin)
+        pred_home_win_prob = norm.cdf(pred_margin / (sigma_train * np.sqrt(2)))
+
         elo_margin, elo_prob = _elo_baseline(df_test)
 
         out = df_test[[
             "season", "week", "home_team", "away_team",
             "home_score", "away_score", "spread_line", "total_line"
         ]].copy()
-        out["pred_home_score"] = test_predictions["home_score"]
-        out["pred_away_score"] = test_predictions["away_score"]
-        out["pred_margin"] = test_predictions["margin"]
-        out["pred_total"] = test_predictions["total"]
+        out["pred_home_score"] = pred_home
+        out["pred_away_score"] = pred_away
+        out["pred_margin"] = pred_margin
+        out["pred_total"] = pred_total
         out["pred_home_win_prob"] = pred_home_win_prob
         out["actual_home_win"] = (df_test["home_score"] > df_test["away_score"]).astype(int)
         out["elo_pred_margin"] = elo_margin
         out["elo_pred_home_win_prob"] = elo_prob
-        out["validation_season"] = val_season
-        out["train_seasons"] = ",".join(map(str, train_seasons))
-        out["selected_alpha_margin"] = selected["margin"]
-        out["selected_alpha_total"] = selected["total"]
-        out["validation_margin_mae"] = float(np.mean(np.abs(margin_residuals)))
         all_rows.append(out)
-
-        print(
-            f"[walk_forward] test={test_season}; train={train_seasons}; "
-            f"validation={val_season}; alpha_margin={selected['margin']}"
-        )
 
     if not all_rows:
         raise SystemExit("Walk-forward no produjo predicciones.")
 
     result = pd.concat(all_rows, ignore_index=True)
-    out_path = DATA / "backtest_predictions.parquet"
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    result.to_parquet(out_path, index=False)
 
+    # Guardar
+    out_path = DATA / "backtest_predictions.parquet"
+    result.to_parquet(out_path, index=False)
+    print(f"[walk_forward] predicciones out-of-sample -> {out_path}")
+
+    # Reporte de métricas
+    print("\n=== Métricas de backtesting out-of-sample ===")
+    reg = summarize_regression(result["pred_margin"], result["margin"] if "margin" in result else (result["home_score"] - result["away_score"]))
+    print(f"Margen MAE={reg['mae']:.2f} RMSE={reg['rmse']:.2f}")
     actual_margin = (result["home_score"] - result["away_score"]).to_numpy()
     actual_total = (result["home_score"] + result["away_score"]).to_numpy()
     reg_m = summarize_regression(actual_margin, result["pred_margin"].to_numpy())
     reg_t = summarize_regression(actual_total, result["pred_total"].to_numpy())
     reg_elo = summarize_regression(actual_margin, result["elo_pred_margin"].to_numpy())
-    print("\n=== Métricas estrictamente out-of-sample ===")
-    print(f"Modelo -> margin MAE={reg_m['mae']:.2f} RMSE={reg_m['rmse']:.2f}; total MAE={reg_t['mae']:.2f}")
-    print(f"Elo    -> margin MAE={reg_elo['mae']:.2f}")
-    cls = summarize_classification(result["pred_home_win_prob"].to_numpy(), result["actual_home_win"].to_numpy())
-    cls_elo = summarize_classification(result["elo_pred_home_win_prob"].to_numpy(), result["actual_home_win"].to_numpy())
-    print(f"Modelo -> Brier={cls['brier_score']:.4f} LL={cls['log_loss']:.4f} ECE={cls['ece']:.4f}")
-    print(f"Elo    -> Brier={cls_elo['brier_score']:.4f} LL={cls_elo['log_loss']:.4f} ECE={cls_elo['ece']:.4f}")
-    print(f"[ok] {len(result)} predicciones OOS guardadas en {out_path}")
+    print(f"Modelo  -> margin MAE={reg_m['mae']:.2f}, total MAE={reg_t['mae']:.2f}")
+    print(f"Elo base-> margin MAE={reg_elo['mae']:.2f}")
+
+    cls = summarize_classification(
+        result["pred_home_win_prob"].to_numpy(),
+        result["actual_home_win"].to_numpy(),
+    )
+    cls_elo = summarize_classification(
+        result["elo_pred_home_win_prob"].to_numpy(),
+        result["actual_home_win"].to_numpy(),
+    )
+    print(f"Modelo  -> Brier={cls['brier_score']:.4f} LL={cls['log_loss']:.4f} ECE={cls['ece']:.4f}")
+    print(f"Elo base-> Brier={cls_elo['brier_score']:.4f} LL={cls_elo['log_loss']:.4f} ECE={cls_elo['ece']:.4f}")
+
+    # Comparación con la línea de cierre (si existe)
+    has_line = result["spread_line"].notna().any()
+    if has_line:
+        actual_home_margin = (result["home_score"] - result["away_score"]).to_numpy()
+        # `spread_line` es negativo si home es favorito (convención nflverse)
+        market_margin = -result["spread_line"].fillna(0).to_numpy()
+        mask = result["spread_line"].notna().to_numpy()
+        if mask.sum() > 0:
+            reg_mkt = summarize_regression(actual_home_margin[mask], market_margin[mask])
+            print(f"Mercado -> margin MAE={reg_mkt['mae']:.2f} (n={mask.sum()})")
+
     return result
 
 

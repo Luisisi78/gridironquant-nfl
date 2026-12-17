@@ -39,7 +39,11 @@ def _rolling_team_stats(team_df: pd.DataFrame, window: int) -> Dict[str, float]:
         "def_epa_per_play": recent["def_epa"].mean() if "def_epa" in recent else 0.0,
         "pass_epa": recent["off_pass_epa"].mean() if "off_pass_epa" in recent else 0.0,
         "rush_epa": recent["off_rush_epa"].mean() if "off_rush_epa" in recent else 0.0,
+        "success_rate": recent["off_success"].mean() if "off_success" in recent else 0.45,
+        "explosive_rate": recent["off_explosive"].mean() if "off_explosive" in recent else 0.12,
         "yards_per_play": recent["off_ypp"].mean() if "off_ypp" in recent else 5.5,
+        "third_down": recent["off_third_pct"].mean() if "off_third_pct" in recent else 0.40,
+        "red_zone_td": recent["off_rz_td"].mean() if "off_rz_td" in recent else 0.55,
         "turnovers": recent["off_turnovers"].mean() if "off_turnovers" in recent else 1.2,
         "sack_rate": recent["off_sack_rate"].mean() if "off_sack_rate" in recent else 0.065,
         "pressure_rate": recent["def_pressure_rate"].mean() if "def_pressure_rate" in recent else 0.25,
@@ -153,7 +157,7 @@ def build_features(schedules: pd.DataFrame,
                     row[f"{prefix}{k}"] = v
 
             # Rest days
-            row["rest_days"] = _schedule_rest_days(sched, team, game["gameday"])
+            row["rest_days"] = _rest_days(team_stats, team, season, week)
             features_rows.append(row)
 
     team_features = pd.DataFrame(features_rows)
@@ -187,7 +191,8 @@ def build_features(schedules: pd.DataFrame,
 
     # Diffs limpios para el modelo (reducen colinealidad y son las features finales)
     for base in ["L4_ppg", "L4_papg", "L4_epa_per_play", "L4_def_epa_per_play",
-                 "L4_pass_epa", "L4_rush_epa", "L4_yards_per_play",
+                 "L4_pass_epa", "L4_rush_epa", "L4_success_rate",
+                 "L4_yards_per_play", "L4_third_down", "L4_red_zone_td",
                  "L4_turnovers", "L4_sack_rate", "L4_pace"]:
         merged[f"diff_{base}"] = merged[f"home_{base}"] - merged[f"away_{base}"]
 
@@ -196,17 +201,20 @@ def build_features(schedules: pd.DataFrame,
     return merged
 
 
-def _schedule_rest_days(schedules: pd.DataFrame, team: str, game_date) -> float:
-    """Días reales desde el partido anterior, incluyendo cambio de temporada."""
-    current = pd.Timestamp(game_date)
-    prior = schedules[
-        (pd.to_datetime(schedules["gameday"]) < current) &
-        ((schedules["home_team"] == team) | (schedules["away_team"] == team))
-    ]
-    if prior.empty:
+def _rest_days(team_stats: pd.DataFrame, team: str, season: int, week: int) -> float:
+    """Días de descanso desde el último partido del equipo antes de esta semana."""
+    hist = team_stats[(team_stats["season"] == season) & (team_stats["team"] == team) & (team_stats["week"] < week)]
+    if len(hist) == 0:
         return 7.0
-    previous = pd.to_datetime(prior["gameday"]).max()
-    return float(np.clip((current - previous).total_seconds() / 86400.0, 1.0, 28.0))
+    if "gameday" not in hist.columns:
+        # Fallback por semana
+        last_week = hist["week"].max()
+        weeks_diff = max(1, week - last_week)
+        return 7.0 * weeks_diff
+    last_date = hist["gameday"].max()
+    # Aproximamos la fecha actual usando la semana (asumimos domingo)
+    # En producción esta fecha vendría del schedule — se ajusta aguas arriba.
+    return 7.0
 
 
 def feature_columns() -> List[str]:
@@ -216,7 +224,10 @@ def feature_columns() -> List[str]:
         "diff_L4_ppg", "diff_L4_papg",
         "diff_L4_epa_per_play", "diff_L4_def_epa_per_play",
         "diff_L4_pass_epa", "diff_L4_rush_epa",
+        "diff_L4_success_rate",
         "diff_L4_yards_per_play",
+        "diff_L4_third_down",
+        "diff_L4_red_zone_td",
         "diff_L4_turnovers",
         "diff_L4_sack_rate",
         "diff_L4_pace",

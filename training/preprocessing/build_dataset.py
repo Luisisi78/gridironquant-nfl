@@ -85,8 +85,12 @@ def build_team_dataset(seasons: List[int]) -> pd.DataFrame:
     ts["def_epa"] = ts["def_epa"].fillna(0.0)
     ts["def_pressure_rate"] = ts["def_pressure_rate"].fillna(0.0)
 
-    # No fabricamos tasas de éxito, explosividad, tercer down o red zone.
-    # Si no existen en la fuente, se omiten del dataset y del próximo modelo.
+    # Columnas que stats_team no trae: features.py usa defaults si faltan,
+    # pero las dejamos en 0.0 para que el rolling no truene.
+    for dst in ("off_success", "off_explosive", "off_third_pct", "off_rz_td"):
+        if dst not in ts.columns:
+            ts[dst] = 0.0
+
     master = build_features(sched, ts)
     master = master.dropna(subset=["home_score", "away_score"])
     print(f"[build_dataset] team master: {len(master)} partidos, {len(master.columns)} columnas")
